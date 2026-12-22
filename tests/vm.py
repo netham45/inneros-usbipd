@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-from usbip import (ECONNRESET, ENODEV, IN, OUT, RET_UNLINK, Controller, Import, devlist, rule)
+from usbip import (ECONNRESET, ENODEV, ETIMEDOUT, IN, OUT, RET_UNLINK, Controller, Import, devlist, rule)
 
 KEYBOARD = (0x0627, 0x0001)
 
@@ -64,7 +64,9 @@ class Vm:
         self.ctl = None
 
     def guest(self, command):
-        return subprocess.run(self.ssh + [command], capture_output=True, text=True, timeout=60, check=True).stdout
+        # FreeBSD 11 gives root csh; run everything in sh whatever the login shell is.
+        remote = "/bin/sh -c " + shlex.quote(command)
+        return subprocess.run(self.ssh + [remote], capture_output=True, text=True, timeout=60, check=True).stdout
 
     def start(self):
         self.guest("pkill -x usbipd; sleep 0.3; nohup %s > /tmp/usbipd.log 2>&1 < /dev/null &" % self.binary)
@@ -149,6 +151,11 @@ def step(text):
 def keyboard(vm, slot):
     dev = vm.attach(slot)
     d = dev.control(0x80, 6, 0x0100, 0, 18)
+    if d["status"] == -ETIMEDOUT:
+        # Seen on stock FreeBSD now and then: the first request on endpoint 0 after ukbd is detached is lost.
+        # usbcore retries descriptor reads, so an importer recovers the same way.
+        print("note: the first control request after the claim timed out; retrying", flush=True)
+        d = dev.control(0x80, 6, 0x0100, 0, 18)
     assert (d["status"], struct.unpack("<HH", d["data"][8:12])) == (0, KEYBOARD), d
     value, ifaces = configuration(dev)
     assert dev.set_configuration(value)["status"] == 0
@@ -346,21 +353,24 @@ def network(vm):
     vm.until(lambda: any(vm.drivers(slot) or []))
     before = vm.drivers(slot)
     # While the default route leaves through it, the adapter is the host's uplink.
-    # devd starts dhclient on a new interface, which would fight over the route.
-    restore = "pkill -f 'dhclient.*ue0'; ifconfig ue0 inet delete 2>/dev/null; route -q delete default 2>/dev/null; " \
-              "route -q add default 10.0.2.2"
-    time.sleep(2)
-    vm.guest("service devd stop >/dev/null; pkill -f 'dhclient.*ue0'; ifconfig ue0 inet 10.9.9.2/24 up && "
-             "{ route -q delete default 2>/dev/null; route -q add default 10.9.9.1; }")
+    iface = vm.guest("ifconfig -l | tr ' ' '\\n' | grep '^ue' | tail -1").strip()
+    dhclient = "pkill -f 'dhclient.*%s'" % iface  # devd starts one, which would fight over the route
+    time.sleep(6)  # until it exists
     try:
+        vm.guest("service devd stop >/dev/null; %s; ifconfig %s inet 10.9.9.2/24 up && "
+                 "{ route -q delete default 2>/dev/null; route -q add default 10.9.9.1; }" % (dhclient, iface))
         vm.ctl.rules(rule({"slot": slot}))
-        time.sleep(2)
+        # Checked at once: FreeBSD 11's cdce resets QEMU's adapter a moment after it starts carrying traffic.
         held = next(d for d in vm.devices().values() if d["slot"] == slot)
         assert held["excluded"] and held["excluded"]["id"] == "ps5-uplink" and slot not in vm.exported(), held
     finally:
-        vm.guest(restore + "; service devd start >/dev/null")
+        vm.ctl.rules()
+        vm.guest("%s; ifconfig %s inet delete 2>/dev/null; route -q delete default 2>/dev/null; "
+                 "route -q add default 10.0.2.2; service devd start >/dev/null 2>&1; true" % (dhclient, iface))
     step("network: excluded while it carries the default route")
-    vm.ctl.ok("rescan")
+    slot = vm.until(lambda: next((d["slot"] for d in vm.devices().values() if "Network" in d["product"]), None))
+    vm.until(lambda: any(vm.drivers(slot) or []))
+    vm.ctl.rules(rule({"slot": slot}))
     dev = vm.attach(slot)
     ncfg = dev.dev["nconfigs"]
     configs = [configuration(dev, i) for i in range(ncfg)]
