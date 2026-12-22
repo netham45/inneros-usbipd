@@ -74,6 +74,7 @@ int main(int argc, char **argv)
     if (!load_config(config ? config : USBIPD_CONFIG_PATH, &cfg)) return 2;
 #if defined(USBIPD_SONY)
     (void)devices;
+    if (ps5_set_cap62()) logmsg("could not raise the capability; restricted devices stay excluded");
     struct backend *be = sony_backend_new();
 #elif defined(__FreeBSD__)
     (void)devices;

@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #   make host      build/host/usbipd            Linux, invented devices
 #   make test      host tests under ASan and UBSan
-#   make freebsd   build/freebsd/usbipd         run on FreeBSD
+#   make freebsd   build/freebsd/usbipd and usbipd-list, run on FreeBSD
 #   make ps5       build/ps5/usbipd.elf and usbipd-list.elf (PS5_PAYLOAD_SDK, default ./.sdk, pinned in sdk.lock.json)
 # GNU and BSD make both read this file.
 
 CC ?= cc
 CFLAGS ?= -O2 -g
 WARN = -std=gnu11 -Wall -Wextra -Werror -pthread
-INCLUDES = -Isrc/proto -Isrc/util -Isrc/engine -Isrc/server -Isrc/backend
+INCLUDES = -Isrc/proto -Isrc/util -Isrc/engine -Isrc/server -Isrc/backend -Isrc/ps5
 
 COMMON = src/proto/usbip.c src/util/json.c src/engine/desc.c src/engine/rules.c src/engine/exclude.c \
          src/engine/export.c src/engine/urb.c src/server/workers.c src/server/devices.c src/server/conn.c \
@@ -43,18 +43,22 @@ test: unit asan
 	build/asan/unit
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_server.py build/asan/usbipd
 
-freebsd: build/freebsd/usbipd
+freebsd: build/freebsd/usbipd build/freebsd/usbipd-list
 
 build/freebsd/usbipd: $(COMMON) $(UGEN) src/backend/freebsd.c $(HEADERS) Makefile
 	mkdir -p build/freebsd
 	$(CC) $(CFLAGS) $(WARN) $(INCLUDES) $(COMMON) $(UGEN) src/backend/freebsd.c -o $@
 
+LIST = src/ps5/list_main.c src/backend/ugen_scan.c src/util/json.c src/engine/desc.c src/engine/exclude.c
+
+build/freebsd/usbipd-list: $(LIST) tests/list_env_freebsd.c $(HEADERS) Makefile
+	mkdir -p build/freebsd
+	$(CC) $(CFLAGS) $(WARN) $(INCLUDES) $(LIST) tests/list_env_freebsd.c -o $@
+
 PS5_PAYLOAD_SDK ?= .sdk
 PS5_CC = $(PS5_PAYLOAD_SDK)/bin/prospero-clang
 PS5_FLAGS = -O2 -g $(WARN) $(INCLUDES) -DUSBIPD_SONY -ffunction-sections -fdata-sections
 PS5_LINK = -Wl,--gc-sections -lkernel_sys
-
-LIST = src/ps5/list_main.c src/backend/ugen_scan.c src/util/json.c src/engine/desc.c src/engine/exclude.c
 
 ps5: build/ps5/usbipd.elf build/ps5/usbipd-list.elf
 

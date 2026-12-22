@@ -819,26 +819,43 @@ static void discard(struct engine *e, int status)
     }
 }
 
+/* Queue a request of our own, ahead of anything a later importer sends; nobody is answered. */
+static void internal_request(struct engine *e, uint8_t type, uint8_t request, uint16_t index)
+{
+    struct urb *u = engine_get(e, 0, 0);
+    if (!u) return;
+    memset(u->setup, 0, 8);
+    u->setup[0] = type;
+    u->setup[1] = request;
+    u->setup[4] = (uint8_t)index;
+    u->setup[5] = (uint8_t)(index >> 8);
+    u->dead = true;
+    u->order = e->order++;
+    u->state = U_QUEUED;
+    q_push(&e->ctrl_head, &e->ctrl_tail, u);
+}
+
+void engine_restore(struct engine *e)
+{
+    if (e->dead) return;
+    for (unsigned i = 0; i < e->cfg->nifaces; i++) {
+        const struct usb_alt *a = usb_config_alt(e->cfg, i, e->alt[i]);
+        if (e->alt[i] && a) internal_request(e, 0x01, 11, a->number); /* SET_INTERFACE 0 */
+        a = usb_config_alt(e->cfg, i, 0);
+        if (!a || a->cls != 8 || a->proto != 0x50) continue;
+        /* A driver detached in the middle of a command leaves the device expecting data: it refuses the next
+         * command block, and an importer's port reset never reaches it. Bulk-Only Reset Recovery does. */
+        internal_request(e, 0x21, 0xff, a->number);
+        for (unsigned k = a->first_ep; k < (unsigned)a->first_ep + a->num_eps; k++)
+            if ((e->cfg->ep[k].attr & 3) == 2) internal_request(e, 0x02, 1, e->cfg->ep[k].addr);
+    }
+    pump(e);
+}
+
 void engine_client_gone(struct engine *e)
 {
     discard(e, 0);
-    if (e->dead) return;
-    /* The next importer expects every interface in its default setting. */
-    for (unsigned i = 0; i < e->cfg->nifaces; i++) {
-        if (!e->alt[i]) continue;
-        const struct usb_alt *a = usb_config_alt(e->cfg, i, e->alt[i]);
-        struct urb *u = a ? engine_get(e, 0, 0) : NULL;
-        if (!u) continue;
-        memset(u->setup, 0, 8);
-        u->setup[0] = 0x01;
-        u->setup[1] = 11;
-        u->setup[4] = a->number;
-        u->dead = true; /* nobody to answer */
-        u->order = e->order++;
-        u->state = U_QUEUED;
-        q_push(&e->ctrl_head, &e->ctrl_tail, u);
-    }
-    pump(e);
+    engine_restore(e);
 }
 
 void engine_abort(struct engine *e, int status)

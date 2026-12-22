@@ -87,7 +87,7 @@ class Case(unittest.TestCase):
     def status_of(self, slot):
         return next((d for d in self.ctl.status()["devices"] if d["slot"] == slot), None)
 
-    def until(self, what, seconds=5):
+    def until(self, what, seconds=10):  # mass storage settles for 5 s before it is claimed
         deadline = time.monotonic() + seconds
         while True:
             value = what()

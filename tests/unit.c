@@ -76,10 +76,11 @@ static void codec(void)
 }
 
 static struct usb_dev_info device(const char *slot, uint16_t vid, uint16_t pid, const char *serial, uint8_t cls,
-                                  uint8_t addr, const char *driver)
+                                  uint8_t index, const char *driver)
 {
-    struct usb_dev_info d = { .vid = vid, .pid = pid, .addr = addr, .ctrl_known = true, .ctrl_vendor = 0x1022,
-                              .ctrl_device = 0x13ed };
+    /* Every device has bus address 1, as the first one behind an xhci controller does. */
+    struct usb_dev_info d = { .vid = vid, .pid = pid, .index = index, .addr = 1, .ctrl_known = true,
+                              .ctrl_vendor = 0x1022, .ctrl_device = 0x13ed };
     snprintf(d.slot, sizeof(d.slot), "%s", slot);
     d.bus = (uint8_t)atoi(slot);
     snprintf(d.serial, sizeof(d.serial), "%s", serial);

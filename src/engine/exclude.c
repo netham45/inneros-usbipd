@@ -60,7 +60,8 @@ static bool has_class(const struct usb_dev_info *d, uint8_t cls)
 
 static enum excl_id hard_exclusion(const struct usb_dev_info *d, const struct excl_env *env)
 {
-    if (d->cls == 9 || d->addr == 1) return EX_HUB;
+    /* Device index 1 is the root hub. The bus address is no substitute: xhci hands address 1 to real devices. */
+    if (d->cls == 9 || d->index == 1) return EX_HUB;
     if (any_driver_prefix(d, "bt")) return EX_BT_DRIVER;
     bool internal = d->ctrl_known ? d->ctrl_vendor == SALINA_VENDOR && d->ctrl_device == SALINA_DEVICE
                                   : env->fail_closed_bus;

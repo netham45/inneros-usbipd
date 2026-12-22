@@ -66,7 +66,10 @@ void engine_job_run(struct engine *e);
  * description of the device. */
 int engine_job_done(struct engine *e, struct usb_dev_info *info);
 
-/* The importer went away: drop its URBs without replies and restore alternate settings. */
+/* Put the device in the state an importer expects: default alternate settings, and Bulk-Only mass storage out
+ * of whatever command its previous user abandoned. Call once on a new engine. */
+void engine_restore(struct engine *e);
+/* The importer went away: drop its URBs without replies and restore the device. */
 void engine_client_gone(struct engine *e);
 /* The device is being taken away: answer every outstanding URB with status; later submits get -ENODEV. */
 void engine_abort(struct engine *e, int status);

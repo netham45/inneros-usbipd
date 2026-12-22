@@ -9,6 +9,9 @@
 #include <string.h>
 
 #define SETTLE_MS 750 /* drivers must have been this stable before a claim, so exclusions by driver apply */
+/* Mass storage driver attach is only the start: the host goes on to probe the disk and may mount it. Detaching
+ * in the middle of that leaves the device wedged, and before it the mounted check sees nothing. */
+#define STORAGE_SETTLE_MS 5000
 #define SCAN_ACTIVE_MS 1000
 #define SCAN_IDLE_MS 5000
 
@@ -25,6 +28,13 @@ static uint32_t driver_signature(const struct usb_dev_info *info)
             if (!*p) break;
         }
     return h;
+}
+
+static uint64_t settle_ms(const struct usb_dev_info *info)
+{
+    for (unsigned i = 0; i < info->nifaces; i++)
+        if (info->iface[i].cls == 8) return STORAGE_SETTLE_MS;
+    return SETTLE_MS;
 }
 
 static struct device *find_node(struct server *s, const struct ub_node *node)
@@ -179,6 +189,7 @@ static void claim_done(struct task *t)
     }
     d->state = EXP_EXPORTED;
     logmsg("%s: %04x:%04x attached", d->info.slot, d->info.vid, d->info.pid);
+    engine_restore(d->eng);
 }
 
 static void start_claim(struct server *s, struct device *d)
@@ -303,7 +314,7 @@ static struct exp_inputs inputs(struct server *s, struct device *d, unsigned use
         .matched = d->match.enabled,
         .excluded = d->verdict.hard != EX_NONE,
         .blocked = d->verdict.block != EX_NONE,
-        .settled = now - d->sig_since >= SETTLE_MS,
+        .settled = now - d->sig_since >= settle_ms(&d->info),
     };
 }
 
@@ -325,8 +336,8 @@ void devices_converge(struct server *s)
         } else if (d->state == EXP_CLAIMING && !(in.session_active && in.matched)) {
             d->release_wanted = true;
         } else if (d->state == EXP_VISIBLE && in.session_active && in.matched && !in.excluded && !in.settled &&
-                   d->sig_since + SETTLE_MS < s->next_scan) {
-            s->next_scan = d->sig_since + SETTLE_MS;
+                   d->sig_since + settle_ms(&d->info) < s->next_scan) {
+            s->next_scan = d->sig_since + settle_ms(&d->info);
         }
     }
 }
