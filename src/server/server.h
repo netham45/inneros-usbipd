@@ -66,6 +66,7 @@ struct device {
     bool release_wanted;
     void *claimed; /* result of a claim */
     int claim_rc;
+    unsigned claim_tries;    /* refused claims in a row */
     char claim_err[160];
 };
 

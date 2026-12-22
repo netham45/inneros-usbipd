@@ -9,6 +9,8 @@
 #include <string.h>
 
 #define SETTLE_MS 750 /* drivers must have been this stable before a claim, so exclusions by driver apply */
+#define CLAIM_TRIES 3 /* a driver busy with a transfer can refuse to detach once */
+#define BUSY_RESCAN_MS 100
 /* Mass storage driver attach is only the start: the host goes on to probe the disk and may mount it. Detaching
  * in the middle of that leaves the device wedged, and before it the mounted check sees nothing. */
 #define STORAGE_SETTLE_MS 5000
@@ -169,11 +171,18 @@ static void claim_done(struct task *t)
             forget(d);
             return;
         }
+        logmsg("%s: claim failed: %s", d->info.slot, d->claim_err);
+        if (d->claim_rc == -EBUSY && ++d->claim_tries < CLAIM_TRIES) {
+            d->state = EXP_VISIBLE;
+            d->sig_since = now_ms() - settle_ms(&d->info) + SETTLE_MS; /* after the short settle time */
+            s->next_scan = 0;
+            return;
+        }
         d->state = EXP_ERROR;
         snprintf(d->error, sizeof(d->error), "%s", d->claim_err);
-        logmsg("%s: claim failed: %s", d->info.slot, d->error);
         return;
     }
+    d->claim_tries = 0;
     d->handle = d->claimed;
     for (unsigned i = 0; i < d->info.nifaces; i++)
         d->info.iface[i].driver[0] = 0;
@@ -288,6 +297,13 @@ void devices_scan(struct server *s)
 {
     uint64_t now = now_ms();
     struct ub_node nodes[MAX_DEVICES];
+    /* A claim or release holds the system's USB locks for seconds, and reading any device would wait behind
+     * it, with every import stalled meanwhile: look again when it is done. */
+    for (unsigned i = 0; i < MAX_DEVICES; i++)
+        if (s->dev[i].used && s->dev[i].running != TASK_NONE) {
+            s->next_scan = now + BUSY_RESCAN_MS;
+            return;
+        }
     int n = s->be->ops->list(s->be, nodes, MAX_DEVICES);
     s->last_scan = now;
     bool active = s->session_active || now - s->last_status < 2 * SCAN_IDLE_MS;
@@ -386,6 +402,7 @@ static void clear_errors(struct server *s)
         struct device *d = &s->dev[i];
         if (!d->used) continue;
         d->error[0] = 0;
+        d->claim_tries = 0;
         if (d->state == EXP_ERROR) d->state = EXP_VISIBLE;
     }
 }
