@@ -405,6 +405,29 @@ def network(vm):
     vm.qmp.unplug("net")
 
 
+def claim_tool(vm, slot):
+    """usbipd-claim (the bounded P7 run): hands the keyboard back when its time is up and on SIGTERM."""
+    tool = vm.binary + "-claim"
+    for stop in (False, True):
+        vm.guest("rm -f /tmp/claim.log; nohup %s %s 0627:0001 %d > /tmp/claim.log 2>&1 < /dev/null &"
+                 % (tool, slot, 20 if stop else 5))
+        vm.until(lambda: "taken. Press keys now" in vm.guest("cat /tmp/claim.log"), 20)
+        assert "ukbd" not in vm.host_drivers(slot), vm.host_drivers(slot)
+        for down in (True, False, True, False):
+            vm.qmp.key("a", down)
+            time.sleep(0.2)
+        if stop:
+            vm.guest("pkill -TERM -x usbipd-claim")
+        vm.until(lambda: "is handed back" in vm.guest("cat /tmp/claim.log"), 10)
+        log = vm.guest("cat /tmp/claim.log")
+        assert "with a key or button down" in log and " 0 with a key" not in log, log
+        assert "Sanitizer" not in log and "runtime error" not in log, log
+        assert "ukbd" in vm.host_drivers(slot), vm.host_drivers(slot)
+        # It waits for a log client; a signal ends that too.
+        vm.guest("pkill -x usbipd-claim; while pgrep -x usbipd-claim >/dev/null; do sleep 0.1; done")
+    step("claim tool: keyboard handed back after its time limit and on SIGTERM")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qmp", required=True)
@@ -502,6 +525,7 @@ def main():
         assert time.monotonic() < deadline, "usbipd did not release and exit"
         time.sleep(0.2)
     step("controller loss: usbipd released its claims and exited, ukbd attached again")
+    claim_tool(vm, kbd)
     print("daemon log:")
     print(vm.check_log())
     print(vm.guest("dmesg | grep -iE 'panic|witness|lock order' | head || true"))

@@ -5,3 +5,4 @@
 bool ps5_has_cap62(void) { return false; }
 int ps5_set_cap62(void) { return -1; }
 uint32_t ps5_firmware(void) { return 0; }
+void ps5_notify(const char *text) { (void)text; }

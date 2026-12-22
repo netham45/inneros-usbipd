@@ -19,6 +19,20 @@ BINARY = None
 KEYBOARD = {"slot": "1-1", "vid": "1209", "pid": "0001", "serial": "KBD0001", "kind": "keyboard"}
 DISK = {"slot": "1-2", "vid": "1209", "pid": "0002", "serial": "MSD0001", "kind": "storage"}
 TEST = {"slot": "2-3.1", "vid": "1209", "pid": "0003", "serial": "TEST0001", "kind": "test"}
+# The PS5's own Bluetooth radio, without which a described bus offers nothing.
+RADIO = {"slot": "0-1", "vid": "0e8d", "pid": "3603", "serial": "000000000", "class": 0xef, "subclass": 2,
+         "protocol": 1, "interfaces": [{"class": 0xe0, "subclass": 1, "protocol": 1}] * 5}
+LISTING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "ps5-list-1060.json")
+
+
+def console_devices():
+    """The devices usbipd-list read on the console (firmware 10.60), as fake devices."""
+    with open(LISTING) as f:
+        listing = json.load(f)
+    return [{"slot": d["slot"], "vid": d["vid"], "pid": d["pid"], "serial": d["serial"], "vendor": d["vendor"],
+             "product": d["product"], "class": d["class"], "subclass": d["subclass"], "protocol": d["protocol"],
+             "interfaces": [dict(i, driver=i["driver"].split(":")[0]) for i in d["interfaces"]]}
+            for d in listing["devices"] if not d["result"]]
 
 
 def free_port():
@@ -79,9 +93,9 @@ class Case(unittest.TestCase):
         if code or "Sanitizer" in output or "runtime error" in output:
             self.fail("usbipd exited %s:\n%s" % (code, output))
 
-    def plug(self, *devices, **top):
+    def plug(self, *devices, radio=True):
         with open(self.fake + ".new", "w") as f:
-            json.dump(dict(top, devices=list(devices)), f)
+            json.dump({"devices": list(devices) + ([RADIO] if radio else [])}, f)
         os.rename(self.fake + ".new", self.fake)
 
     def status_of(self, slot):
@@ -132,7 +146,7 @@ class ControlProtocol(Case):
         by_slot = {d["slot"]: d for d in status["devices"]}
         self.assertEqual(by_slot["1-4"]["excluded"]["id"], "sony-hid")
         self.assertEqual(by_slot["2-3"]["excluded"]["id"], "hub")
-        self.assertEqual(by_slot["0-1"]["excluded"]["id"], "bt-driver")
+        self.assertEqual(by_slot["0-1"]["excluded"]["id"], "internal-radio")
         kbd = by_slot["1-1"]
         self.assertEqual((kbd["state"], kbd["excluded"], kbd["blocked"], kbd["speed"]), ("visible", None, None, "low"))
         self.assertEqual(kbd["interfaces"], [{"n": 0, "class": 3, "driver": "usb_hid0"}])
@@ -464,7 +478,8 @@ class Holds(Case):
         time.sleep(1)
         status = self.ctl.status()
         self.assertEqual(status["slots"], {"used": 8, "total": 8})
-        states = sorted((d["state"], d["blocked"] and d["blocked"]["id"]) for d in status["devices"])
+        states = sorted((d["state"], d["blocked"] and d["blocked"]["id"]) for d in status["devices"]
+                        if d["slot"] != "0-1")
         self.assertEqual(states, [("attached", None), ("attached", None), ("blocked", "claim-slots")])
 
     def test_failed_claim_is_an_error_until_the_rules_change(self):
@@ -485,6 +500,121 @@ class Holds(Case):
         self.assertEqual(self.status_of("1-2")["excluded"]["id"], "ps5-uplink")
         self.assertEqual(self.status_of("1-1")["excluded"]["id"], "no-perm-quirk")
         self.assertEqual(self.exported(), [])
+
+
+RADIO_RULES = [rule({"vid": "0e8d", "pid": "3603"}), rule({"vid": "0e8d", "pid": "3603", "serial": "000000000"}),
+               rule({"slot": "0-1"}), rule({"vid": "0e8d", "pid": "3603"}, allow_mounted=True)]
+EVERY_DEVICE = [rule({"vid": "1209", "pid": "0012"}), rule({"vid": "1209", "pid": "0011"}),
+                rule({"vid": "0a12", "pid": "0001"})]
+DONGLE = {"slot": "1-3", "vid": "0a12", "pid": "0001", "class": 0xe0, "subclass": 1, "protocol": 1,
+          "interfaces": [{"class": 0xe0, "subclass": 1, "protocol": 1}]}
+
+
+class Console(Case):
+    """The console's own listing, and what a rule or an importer can reach in it."""
+    devices = []
+
+    def plug(self, *devices, radio=False):
+        """Only what is named: the radio comes from the listing."""
+        super().plug(*devices, radio=radio)
+
+    def setUp(self):
+        super().setUp()
+        self.listed = console_devices()
+        self.own = [d for d in self.listed if d["slot"] == "0-1"]
+        self.external = [d for d in self.listed if d["slot"] != "0-1"]
+        self.assertEqual([(d["vid"], d["pid"]) for d in self.own], [("0e8d", "3603")])
+
+    def show(self, *devices):
+        self.plug(*devices)
+        self.ctl.ok("rescan")
+
+    def verdicts(self):
+        return {d["slot"]: d["excluded"] and d["excluded"]["id"] for d in self.ctl.status()["devices"]}
+
+    def refused(self, slot):
+        dev = Import(self.port, slot)
+        self.addCleanup(dev.close)
+        self.assertEqual(dev.status, 1, slot)
+
+    def test_listing_offers_the_external_devices_only(self):
+        self.show(*self.listed)
+        self.assertEqual(self.verdicts(), {"0-1": "internal-radio", "1-1": None, "2-2.4": None})
+        self.ctl.rules(*(EVERY_DEVICE + RADIO_RULES))
+        self.until(lambda: self.exported() == ["1-1", "2-2.4"])
+
+    def test_no_rule_or_import_reaches_the_radio(self):
+        self.show(*self.listed)
+        for r in RADIO_RULES:
+            self.ctl.rules(r)
+            time.sleep(1.1)
+            radio = self.status_of("0-1")
+            self.assertEqual((radio["state"], radio["excluded"]["id"]), ("excluded", "internal-radio"), r)
+            self.assertEqual(self.exported(), [])
+            self.refused("0-1")
+        self.assertEqual(self.ctl.status()["slots"]["used"], 0)
+
+    def test_dongles(self):
+        twin = dict(RADIO, slot="1-4")
+        self.show(*self.listed, DONGLE, twin)
+        self.assertEqual(self.verdicts()["1-3"], None)
+        self.assertEqual(self.verdicts()["1-4"], "internal-radio")
+        self.ctl.rules(rule({"slot": "1-3"}), rule({"slot": "1-4"}), *RADIO_RULES)
+        self.until(lambda: self.exported() == ["1-3"])
+        time.sleep(1.1)
+        self.assertEqual(self.exported(), ["1-3"])
+        self.refused("1-4")
+
+    def test_whatever_takes_the_radios_port_is_refused(self):
+        self.show(*self.listed)
+        self.ctl.rules(rule({"slot": "0-1"}), rule({"vid": "0e8d", "pid": "0608"}))
+        self.show(*self.external, dict(RADIO, pid="0608"))
+        time.sleep(1.1)
+        self.assertEqual(self.verdicts()["0-1"], "internal-radio")
+        self.assertEqual(self.exported(), [])
+        self.refused("0-1")
+
+    def nothing_offered(self, *other):
+        self.show(*self.external, *other)
+        self.ctl.rules(*(EVERY_DEVICE + RADIO_RULES + [rule({"slot": "1-1"})]))
+        time.sleep(1.2)
+        verdicts = self.verdicts()
+        self.assertEqual((verdicts["1-1"], verdicts["2-2.4"]), ("radio-not-identified",) * 2)
+        self.assertEqual(self.exported(), [])
+        for slot in verdicts:
+            self.refused(slot)
+        with open(self.log.name, "rb") as f:
+            log = f.read().decode()
+        self.assertIn("radio was not identified", log)
+        self.assertIn("1209:0011", log)
+
+    def test_nothing_is_offered_without_the_radio(self):
+        self.nothing_offered()
+
+    def test_the_radios_model_on_another_port_is_not_the_radio(self):
+        self.nothing_offered(dict(RADIO, slot="1-4"))
+
+    def test_another_device_on_the_radios_port_is_not_the_radio(self):
+        self.nothing_offered(dict(RADIO, pid="7961"))
+
+
+class ExportAllConsole(Case):
+    """Even the mode that needs no controller and no rules leaves the radio alone."""
+    export_all = True
+
+    @property
+    def devices(self):
+        return console_devices()
+
+    def plug(self, *devices, radio=False):
+        super().plug(*devices, radio=radio)
+
+    # The listing is in place before the daemon starts.
+    def test_exports_all_but_the_radio(self):
+        self.until(lambda: self.exported() == ["1-1", "2-2.4"])
+        dev = Import(self.port, "0-1")
+        self.addCleanup(dev.close)
+        self.assertEqual(dev.status, 1)
 
 
 class ExportAll(Case):

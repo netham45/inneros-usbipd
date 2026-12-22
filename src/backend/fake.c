@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "fake.h"
+#include "exclude.h"
 #include "json.h"
 #include "usbip.h"
 #include "util.h"
@@ -72,8 +73,6 @@ struct fake {
     bool force_reload;
     uint32_t next_plugtime;
     struct fdev dev[FAKE_MAX];
-    struct { uint8_t bus; uint16_t vendor, device; } bus[8];
-    unsigned nbus;
 };
 
 static const uint8_t kbd_report_desc[] = {
@@ -194,24 +193,9 @@ static const struct spec builtin[] = {
       0, 0, 0, 0, 0, 2, { { 0, 0xff, 0, 0, "" }, { 1, 0xff, 1, 0, "" } } },
     { "1-4", "Sony Interactive Entertainment", "DualSense Wireless Controller", "", 0x054c, 0x0ce6, 0x100, 0, 0, 0,
       USBIP_SPEED_HIGH, K_GENERIC, 0, 0, 0, 0, 0, 1, { { 0, 3, 0, 0, "usb_hid1" } } },
-    { "0-1", "MediaTek", "Fake Internal Radio", "", 0x0e8d, 0x7961, 0x100, 0xe0, 1, 1, USBIP_SPEED_HIGH, K_GENERIC,
-      0, 0, 0, 0, 0, 1, { { 0, 0xe0, 1, 1, "btts0" } } },
+    { "0-1", "MediaTek Inc.", "Fake Internal Radio", "", 0x0e8d, 0x3603, 0x100, 0xe0, 1, 1, USBIP_SPEED_HIGH,
+      K_GENERIC, 0, 0, 0, 0, 0, 1, { { 0, 0xe0, 1, 1, "" } } },
 };
-
-static void set_bus(struct fake *f, uint8_t bus, uint16_t vendor, uint16_t device)
-{
-    for (unsigned i = 0; i < f->nbus; i++) {
-        if (f->bus[i].bus != bus) continue;
-        f->bus[i].vendor = vendor;
-        f->bus[i].device = device;
-        return;
-    }
-    if (f->nbus < ARRAY_SIZE(f->bus)) {
-        f->bus[f->nbus].bus = bus;
-        f->bus[f->nbus].vendor = vendor;
-        f->bus[f->nbus++].device = device;
-    }
-}
 
 static void apply_spec(struct fake *f, const struct spec *s, bool seen[FAKE_MAX])
 {
@@ -357,18 +341,7 @@ static void reload(struct fake *f)
     }
     f->force_reload = false;
     bool seen[FAKE_MAX] = { false };
-    f->nbus = 0;
-    set_bus(f, 0, 0x104d, 0x9108);
     if (root) {
-        const struct json *buses = json_get(root, "buses");
-        for (const struct json *j = buses ? buses->child : NULL; j; j = j->next) {
-            const char *id = json_string(j);
-            char *end;
-            if (!id || !j->key) continue;
-            unsigned long vendor = strtoul(id, &end, 16);
-            unsigned long device = *end == ':' ? strtoul(end + 1, NULL, 16) : 0;
-            set_bus(f, (uint8_t)strtoul(j->key, NULL, 10), (uint16_t)vendor, (uint16_t)device);
-        }
         const struct json *devs = json_get(root, "devices");
         for (const struct json *j = devs && devs->type == JSON_ARR ? devs->child : NULL; j; j = j->next) {
             struct spec s;
@@ -413,7 +386,7 @@ static struct fdev *find_dev(struct fake *f, uint8_t bus, uint8_t index)
     return NULL;
 }
 
-static int fill_info(struct fake *f, struct fdev *d, struct usb_dev_info *info)
+static int fill_info(struct fdev *d, struct usb_dev_info *info)
 {
     char drivers[USB_MAX_IFACES][24];
     *info = d->info;
@@ -426,14 +399,6 @@ static int fill_info(struct fake *f, struct fdev *d, struct usb_dev_info *info)
     info->noperm = d->noperm;
     info->mounted = d->mounted;
     info->uplink = d->uplink;
-    info->ctrl_known = true;
-    info->ctrl_vendor = 0x1022;
-    info->ctrl_device = 0x13ed;
-    for (unsigned i = 0; i < f->nbus; i++) {
-        if (f->bus[i].bus != info->bus) continue;
-        info->ctrl_vendor = f->bus[i].vendor;
-        info->ctrl_device = f->bus[i].device;
-    }
     return 0;
 }
 
@@ -442,7 +407,7 @@ static int fake_probe(struct backend *be, const struct ub_node *node, struct usb
     struct fake *f = fake_of(be);
     pthread_mutex_lock(&f->lock);
     struct fdev *d = find_dev(f, node->bus, node->index);
-    int rc = d ? fill_info(f, d, info) : -ENODEV;
+    int rc = d ? fill_info(d, info) : -ENODEV;
     pthread_mutex_unlock(&f->lock);
     return rc;
 }
@@ -458,6 +423,10 @@ static void fake_rescan(struct backend *be)
 static int fake_claim(struct backend *be, const struct usb_dev_info *info, void **handle, char *err, size_t errsz)
 {
     struct fake *f = fake_of(be);
+    if (excl_is_internal_radio(info, be->ops->ps5_radio)) {
+        snprintf(err, errsz, "the PS5's own Bluetooth radio is never claimed");
+        return -EPERM;
+    }
     struct fhandle *h = calloc(1, sizeof(*h));
     pthread_mutex_lock(&f->lock);
     struct fdev *d = find_dev(f, info->bus, info->index);
@@ -518,13 +487,11 @@ static int fake_refresh(void *handle, struct usb_dev_info *info)
 {
     struct fhandle *h = handle;
     pthread_mutex_lock(&h->f->lock);
-    int rc = gone(h) ? -LX_ENODEV : fill_info(h->f, h->d, info);
+    int rc = gone(h) ? -LX_ENODEV : fill_info(h->d, info);
     if (!rc) {
         /* Like usb(4), report only what the device itself says. */
         info->config[5] = h->config;
         info->config_value = h->config;
-        info->ctrl_known = false;
-        info->ctrl_vendor = info->ctrl_device = 0;
         info->noperm = info->uplink = info->mounted = false;
         for (unsigned i = 0; i < info->nifaces; i++)
             info->iface[i].driver[0] = 0;
@@ -1013,7 +980,7 @@ static int fake_set_interface(void *handle, uint8_t iface, uint8_t alt)
 static const struct backend_ops fake_ops = {
     .name = "fake",
     .claim_slots = 8,
-    .fail_closed_bus = true, /* as on the PS5; every fake bus names its controller */
+    .ps5_radio = true, /* as on the PS5: the described bus must show the radio before anything is offered */
     .list = fake_list,
     .probe = fake_probe,
     .rescan = fake_rescan,

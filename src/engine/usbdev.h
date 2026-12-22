@@ -33,8 +33,6 @@ struct usb_dev_info {
     uint32_t config_len;
     unsigned nifaces;                   /* indexes are the host's interface indexes */
     struct usb_iface_info iface[USB_MAX_IFACES];
-    bool ctrl_known;                    /* PCI ids of the bus's host controller */
-    uint16_t ctrl_vendor, ctrl_device;
     bool uplink;                        /* carries the host's default route */
     bool mounted;                       /* a filesystem on this mass-storage device is mounted */
 };

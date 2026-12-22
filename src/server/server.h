@@ -90,6 +90,8 @@ struct server {
     bool session_active;
     bool dirty;     /* devices need converging */
     bool quitting;
+    bool radio_seen;        /* the system's own radio has been identified (exclude.h); stays set */
+    uint32_t radio_log_sig; /* the devices last named while it was not */
     uint64_t next_scan, last_scan, last_status, control_deadline, quit_deadline;
 };
 

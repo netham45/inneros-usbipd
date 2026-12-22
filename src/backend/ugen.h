@@ -40,14 +40,6 @@ struct ugen_diag {
     int driver_errno[USB_MAX_IFACES];
 };
 
-struct ugen_controller {
-    int parent_errno, pnpinfo_errno;
-    char parent[32];       /* "xhci0" */
-    char pnpinfo[256], desc[128];
-    bool known;
-    uint16_t vendor, device;
-};
-
 struct ugen_uplink {
     char ifname[32], driver[32], location[256];
     int route_errno, location_errno;
@@ -64,7 +56,6 @@ int ugen_probe_fd(int fd, struct usb_dev_info *info, struct ugen_diag *diag);
 int ugen_probe(const struct ub_node *node, struct usb_dev_info *info, struct ugen_diag *diag);
 /* The interface's driver unit ("umass0"), "" without one. 0 or a negated errno. */
 int ugen_iface_driver(int fd, unsigned iface, char *out, size_t size, char *raw, size_t rawsize);
-void ugen_controller(uint8_t bus, struct ugen_controller *out);
 void ugen_uplink(struct ugen_uplink *out);
 bool ugen_disk_mounted(void);
 /* Read the quirk table for UQ_LIBUSBD_NO_PERM entries. Returns entries read, or a negated errno. */
@@ -75,7 +66,7 @@ bool ugen_no_perm(uint16_t vid, uint16_t pid, uint16_t bcd);
 
 struct ugen_flavor {
     const char *name;
-    bool fail_closed_bus;
+    bool ps5_radio;
     /* Sony's release of a claimed interface (0 or a negated errno); NULL on stock FreeBSD, where a claim ends
      * with a new configuration. */
     int (*attach)(int fd, int iface);

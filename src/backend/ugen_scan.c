@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Enumeration. Reads only: GET ioctls on the device nodes and /dev/usbctl, sysctls and the mount table. */
 #include "ugen.h"
+#include "exclude.h"
 #include "usbip.h"
 #include "util.h"
 
@@ -191,49 +192,19 @@ static bool split_unit(const char *name, char *driver, size_t size, unsigned *un
     return true;
 }
 
-static bool hex_after(const char *s, const char *key, uint16_t *out)
-{
-    const char *p = strstr(s, key);
-    if (!p) return false;
-    *out = (uint16_t)strtoul(p + strlen(key), NULL, 16);
-    return true;
-}
-
-void ugen_controller(uint8_t bus, struct ugen_controller *c)
-{
-    memset(c, 0, sizeof(*c));
-    char name[96], driver[32];
-    unsigned unit;
-    snprintf(name, sizeof(name), "dev.usbus.%u.%%parent", bus);
-    c->parent_errno = read_sysctl(name, c->parent, sizeof(c->parent));
-    if (c->parent_errno || !split_unit(c->parent, driver, sizeof(driver), &unit)) return;
-    snprintf(name, sizeof(name), "dev.%s.%u.%%pnpinfo", driver, unit);
-    c->pnpinfo_errno = read_sysctl(name, c->pnpinfo, sizeof(c->pnpinfo));
-    snprintf(name, sizeof(name), "dev.%s.%u.%%desc", driver, unit);
-    read_sysctl(name, c->desc, sizeof(c->desc));
-    /* "vendor=0x104d device=0x9108 ..."; subvendor= follows and must not be what matches. */
-    c->known = hex_after(c->pnpinfo, "vendor=", &c->vendor) && hex_after(c->pnpinfo, "device=", &c->device);
-    if (!c->known && strstr(c->desc, "Salina")) {
-        c->known = true;
-        c->vendor = 0x104d;
-        c->device = 0x9108;
-    } else if (!c->known && strstr(c->desc, "Oberon")) {
-        c->known = true;
-        c->vendor = 0x1022;
-        c->device = 0x13dd;
-    }
-}
-
-/* The driver unit behind a network interface: USB Ethernet drivers name theirs ue<N>. */
-static void interface_driver(const char *ifname, char *out, size_t size)
+/* The driver unit behind a network interface: USB Ethernet drivers name theirs ue<N>. false (and out "") when
+ * the system does not say which unit a ue<N> is. */
+static bool interface_driver(const char *ifname, char *out, size_t size)
 {
     char base[32], name[64];
     unsigned unit;
     snprintf(out, size, "%s", ifname);
-    if (!split_unit(ifname, base, sizeof(base), &unit) || strcmp(base, "ue")) return;
+    if (!split_unit(ifname, base, sizeof(base), &unit) || strcmp(base, "ue")) return true;
     char parent[32];
     snprintf(name, sizeof(name), "net.ue.%u.%%parent", unit);
-    if (!read_sysctl(name, parent, sizeof(parent)) && parent[0]) snprintf(out, size, "%s", parent);
+    bool known = !read_sysctl(name, parent, sizeof(parent)) && parent[0];
+    snprintf(out, size, "%s", known ? parent : "");
+    return known;
 }
 
 static int unit_location(const char *unit_name, char *out, size_t size)
@@ -275,7 +246,10 @@ void ugen_uplink(struct ugen_uplink *up)
     }
     freeifaddrs(all);
     if (!up->ifname[0]) return;
-    interface_driver(up->ifname, up->driver, sizeof(up->driver));
+    if (!interface_driver(up->ifname, up->driver, sizeof(up->driver))) {
+        up->location_errno = ENOENT;
+        return;
+    }
     up->location_errno = unit_location(up->driver, up->location, sizeof(up->location));
     if (up->location_errno) return;
     up->known = true;
@@ -292,18 +266,18 @@ void ugen_uplink(struct ugen_uplink *up)
 static bool live_ure(const struct usb_dev_info *info)
 {
     struct ifaddrs *all;
-    bool live = false;
+    struct excl_live_if live[16];
+    unsigned n = 0;
     if (getifaddrs(&all)) return true;
-    for (const struct ifaddrs *i = all; i && !live; i = i->ifa_next) {
+    for (const struct ifaddrs *i = all; i && n < sizeof(live) / sizeof(live[0]); i = i->ifa_next) {
         if (!i->ifa_addr || (i->ifa_addr->sa_family != AF_INET && i->ifa_addr->sa_family != AF_INET6)) continue;
         if ((i->ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING)) continue;
-        char driver[32];
-        interface_driver(i->ifa_name, driver, sizeof(driver));
-        for (unsigned k = 0; k < info->nifaces; k++)
-            if (!strncmp(info->iface[k].driver, "ure", 3) && !strcmp(info->iface[k].driver, driver)) live = true;
+        snprintf(live[n].name, sizeof(live[n].name), "%s", i->ifa_name);
+        interface_driver(i->ifa_name, live[n].unit, sizeof(live[n].unit));
+        n++;
     }
     freeifaddrs(all);
-    return live;
+    return excl_uplink_fallback(info, live, n);
 }
 
 bool ugen_disk_mounted(void)
@@ -350,11 +324,6 @@ bool ugen_no_perm(uint16_t vid, uint16_t pid, uint16_t bcd)
 
 static void around(struct usb_dev_info *info)
 {
-    struct ugen_controller c;
-    ugen_controller(info->bus, &c);
-    info->ctrl_known = c.known;
-    info->ctrl_vendor = c.vendor;
-    info->ctrl_device = c.device;
     if (ugen_no_perm(info->vid, info->pid, info->bcd)) info->noperm = true;
     for (unsigned i = 0; i < info->nifaces; i++)
         if (!strncmp(info->iface[i].driver, "umass", 5)) {

@@ -42,6 +42,6 @@ static int attach(int fd, int iface) { return ioctl(fd, USB_IFACE_DRIVER_ATTACH,
 
 struct backend *sony_backend_new(void)
 {
-    static const struct ugen_flavor flavor = { .name = "sony", .fail_closed_bus = true, .attach = attach };
+    static const struct ugen_flavor flavor = { .name = "sony", .ps5_radio = true, .attach = attach };
     return ugen_backend_new(&flavor);
 }

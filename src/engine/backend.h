@@ -37,7 +37,7 @@ struct backend;
 struct backend_ops {
     const char *name;
     unsigned claim_slots;  /* interfaces that can be claimed at once */
-    bool fail_closed_bus;  /* a bus whose controller cannot be identified is treated as internal */
+    bool ps5_radio;        /* the system's own Bluetooth radio is a USB device (exclude.h) */
     /* Device nodes present now; returns the count, or a negated errno. */
     int (*list)(struct backend *be, struct ub_node *out, unsigned max);
     /* Describe an unclaimed device without changing it. 0 or a negated errno. */

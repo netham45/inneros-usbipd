@@ -250,6 +250,40 @@ static void add_or_update(struct server *s, struct device *d, const struct ub_no
     d->seen = true;
 }
 
+/* Note the system's radio when it shows, and say which rule keeps a device from being offered. */
+static void note_radio(struct server *s, const struct device *d)
+{
+    const struct usb_dev_info *i = &d->info;
+    if (!excl_is_internal_radio(i, s->be->ops->ps5_radio)) return;
+    bool identified = excl_identifies_radio(i);
+    if (identified) s->radio_seen = true;
+    logmsg("%s: %04x:%04x \"%s %s\" is never offered: %s", i->slot, i->vid, i->pid, i->vendor, i->product,
+           identified ? "it is the PS5's Bluetooth radio (model and port match)"
+                      : "it cannot be told apart from the PS5's Bluetooth radio (same model or same port)");
+}
+
+static void report_missing_radio(struct server *s)
+{
+    if (!s->be->ops->ps5_radio || s->radio_seen) return;
+    char seen[1024] = "";
+    size_t n = 0;
+    uint32_t sig = 2166136261u;
+    for (unsigned i = 0; i < MAX_DEVICES; i++) {
+        const struct device *d = &s->dev[i];
+        if (!d->used || d->gone) continue;
+        int len = snprintf(seen + n, sizeof(seen) - n, " %s %04x:%04x (%s)", d->info.slot, d->info.vid,
+                           d->info.pid, d->info.product);
+        if (len < 0 || (size_t)len >= sizeof(seen) - n) break;
+        n += (size_t)len;
+    }
+    for (const char *p = seen; *p; p++)
+        sig = (sig ^ (uint8_t)*p) * 16777619u;
+    if (sig == s->radio_log_sig) return;
+    s->radio_log_sig = sig;
+    logmsg("the PS5's own Bluetooth radio was not identified, so nothing is offered; devices seen:%s",
+           seen[0] ? seen : " none");
+}
+
 void devices_scan(struct server *s)
 {
     uint64_t now = now_ms();
@@ -284,12 +318,16 @@ void devices_scan(struct server *s)
             if (d) d->seen = true; /* busy elsewhere for a moment: keep what we knew */
             continue;
         }
+        bool fresh = !d;
         add_or_update(s, d, &nodes[k], &info, now);
+        d = find_node(s, &nodes[k]);
+        if (fresh && d) note_radio(s, d);
     }
     for (unsigned i = 0; i < MAX_DEVICES; i++) {
         struct device *d = &s->dev[i];
         if (d->used && !d->gone && !d->seen) devices_gone(s, d);
     }
+    report_missing_radio(s);
 }
 
 /* ---- convergence ----------------------------------------------------------------------------------------- */
@@ -305,7 +343,7 @@ static unsigned slots_used(const struct server *s)
 static struct exp_inputs inputs(struct server *s, struct device *d, unsigned used, uint64_t now)
 {
     struct excl_env env = { s->be->ops->claim_slots > used ? s->be->ops->claim_slots - used : 0,
-                            s->be->ops->fail_closed_bus };
+                            s->be->ops->ps5_radio, s->radio_seen };
     d->match = rules_match(&s->rules, &d->info);
     d->verdict = exclude_check(&d->info, &env, d->match.allow_mounted);
     if (claimed(d)) d->verdict.block = EX_NONE;

@@ -38,7 +38,7 @@ static void str(struct sbuf *o, const char *key, const char *value)
 }
 
 /* One line per object, so a truncated capture still parses up to the cut. */
-static void device(struct sbuf *o, const struct ub_node *node)
+static void device(struct sbuf *o, const struct ub_node *node, bool radio_seen)
 {
     struct usb_dev_info info;
     struct ugen_diag *diag = calloc(1, sizeof(*diag));
@@ -65,10 +65,6 @@ static void device(struct sbuf *o, const struct ub_node *node)
         str(o, "product", info.product);
         sb_puts(o, ",");
         str(o, "serial", info.serial);
-        if (info.ctrl_known)
-            sb_printf(o, ",\"controller\":\"%04x:%04x\"", info.ctrl_vendor, info.ctrl_device);
-        else
-            sb_puts(o, ",\"controller\":null");
         sb_puts(o, ",\"interfaces\":[");
         for (unsigned i = 0; i < info.nifaces; i++) {
             sb_printf(o, "%s{\"n\":%u,\"class\":%u,\"subclass\":%u,\"protocol\":%u,\"driver_errno\":%d,",
@@ -77,7 +73,7 @@ static void device(struct sbuf *o, const struct ub_node *node)
             str(o, "driver", diag->driver[i]);
             sb_puts(o, "}");
         }
-        struct excl_env env = { 8, true };
+        struct excl_env env = { 8, true, radio_seen };
         struct excl_verdict v = exclude_check(&info, &env, false);
         sb_printf(o, "],\"noperm\":%s,\"uplink\":%s,\"mounted\":%s,", info.noperm ? "true" : "false",
                   info.uplink ? "true" : "false", info.mounted ? "true" : "false");
@@ -94,10 +90,17 @@ static void device(struct sbuf *o, const struct ub_node *node)
 static bool devices(struct sbuf *o, const struct ub_node *nodes, int n)
 {
     size_t from = o->len;
+    bool radio = false;
+    for (int i = 0; i < n && !radio; i++) {
+        struct usb_dev_info info;
+        memset(&info, 0, sizeof(info));
+        radio = !ugen_probe(&nodes[i], &info, NULL) && excl_identifies_radio(&info);
+        usb_info_free(&info);
+    }
     sb_puts(o, "[\n");
     for (int i = 0; i < n; i++) {
         if (i) sb_puts(o, ",\n");
-        device(o, &nodes[i]);
+        device(o, &nodes[i], radio);
     }
     sb_puts(o, "\n]");
     char want[32];
@@ -105,29 +108,6 @@ static bool devices(struct sbuf *o, const struct ub_node *nodes, int n)
     bool refused = o->p && strstr(o->p + from, want);
     snprintf(want, sizeof(want), "\"plugtime\":%d,", EPERM);
     return refused || (o->p && strstr(o->p + from, want));
-}
-
-static void controllers(struct sbuf *o, const struct ub_node *nodes, int n)
-{
-    bool seen[256] = { false };
-    bool first = true;
-    sb_puts(o, "\"controllers\":[");
-    for (int i = 0; i < n; i++) {
-        if (seen[nodes[i].bus]) continue;
-        seen[nodes[i].bus] = true;
-        struct ugen_controller c;
-        ugen_controller(nodes[i].bus, &c);
-        sb_printf(o, "%s\n{\"bus\":%u,\"parent_errno\":%d,\"pnpinfo_errno\":%d,", first ? "" : ",", nodes[i].bus,
-                  c.parent_errno, c.pnpinfo_errno);
-        first = false;
-        str(o, "parent", c.parent);
-        sb_puts(o, ",");
-        str(o, "pnpinfo", c.pnpinfo);
-        sb_puts(o, ",");
-        str(o, "desc", c.desc);
-        sb_printf(o, ",\"identified\":%s}", c.known ? "true" : "false");
-    }
-    sb_puts(o, "],\n");
 }
 
 static void network(struct sbuf *o)
@@ -188,7 +168,6 @@ static void report(struct sbuf *o)
     sb_printf(o, "\"cap62_at_start\":%s,\"quirk_entries\":%d,\"list_result\":%d,\n", had_cap ? "true" : "false",
               quirks, n);
     if (n < 0) n = 0;
-    controllers(o, nodes, n);
     network(o);
     mounts(o);
     sb_puts(o, "\"devices\":");

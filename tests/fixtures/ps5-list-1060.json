@@ -1,0 +1,19 @@
+{"tool":"usbipd-list","version":"0.1.0","firmware":"10.60",
+"cap62_at_start":true,"quirk_entries":3072,"list_result":7,
+"controllers":[
+{"bus":0,"parent_errno":2,"pnpinfo_errno":0,"parent":"","pnpinfo":"","desc":"","identified":false},
+{"bus":1,"parent_errno":2,"pnpinfo_errno":0,"parent":"","pnpinfo":"","desc":"","identified":false},
+{"bus":2,"parent_errno":2,"pnpinfo_errno":0,"parent":"","pnpinfo":"","desc":"","identified":false}],
+"default_route":{"route_errno":0,"location_errno":2,"known":false,"usb":false,"ifname":"wlan0","driver":"wlan0","location":""},
+"interfaces":[{"name":"lo0","up":true,"running":true},{"name":"wlan0","up":true,"running":true}],
+"disk_mounts":[],
+"devices":[
+{"node":"/dev/usb/0.1.0","result":-6,"errno":{"open":6,"deviceinfo":0,"portpath":0,"plugtime":0,"devdesc":0,"fulldesc":0}},
+{"node":"/dev/usb/1.1.0","result":-6,"errno":{"open":6,"deviceinfo":0,"portpath":0,"plugtime":0,"devdesc":0,"fulldesc":0}},
+{"node":"/dev/usb/2.1.0","result":-6,"errno":{"open":6,"deviceinfo":0,"portpath":0,"plugtime":0,"devdesc":0,"fulldesc":0}},
+{"node":"/dev/usb/0.2.0","result":0,"errno":{"open":0,"deviceinfo":0,"portpath":0,"plugtime":0,"devdesc":0,"fulldesc":0},"bus":0,"index":2,"addr":6,"slot":"0-1","vid":"0e8d","pid":"3603","bcd":"0100","class":239,"subclass":2,"protocol":1,"speed":3,"config":1,"nconfigs":1,"plugtime":100819,"vendor":"MediaTek Inc.","product":"WirelessDevice","serial":"000000000","controller":null,"interfaces":[{"n":0,"class":224,"subclass":1,"protocol":1,"driver_errno":0,"driver":""},{"n":1,"class":224,"subclass":1,"protocol":1,"driver_errno":0,"driver":""},{"n":2,"class":224,"subclass":1,"protocol":1,"driver_errno":0,"driver":""},{"n":3,"class":224,"subclass":1,"protocol":1,"driver_errno":0,"driver":""},{"n":4,"class":224,"subclass":1,"protocol":1,"driver_errno":0,"driver":""}],"noperm":false,"uplink":false,"mounted":false,"excluded":"internal-bus","blocked":""},
+{"node":"/dev/usb/1.2.0","result":0,"errno":{"open":0,"deviceinfo":0,"portpath":0,"plugtime":0,"devdesc":0,"fulldesc":0},"bus":1,"index":2,"addr":4,"slot":"1-1","vid":"1209","pid":"0012","bcd":"0100","class":0,"subclass":0,"protocol":0,"speed":2,"config":1,"nconfigs":1,"plugtime":101213,"vendor":"Example","product":"Wireless Receiver","serial":"","controller":null,"interfaces":[{"n":0,"class":3,"subclass":0,"protocol":0,"driver_errno":0,"driver":"usb_hid0: <Example Wireless Receiver, class 0/0, rev 2.00/1.06, addr 4>"},{"n":1,"class":3,"subclass":0,"protocol":0,"driver_errno":0,"driver":"usb_hid1: <Example Wireless Receiver, class 0/0, rev 2.00/1.06, addr 4>"},{"n":2,"class":3,"subclass":0,"protocol":0,"driver_errno":0,"driver":"usb_hid2: <Example Wireless Receiver, class 0/0, rev 2.00/1.06, addr 4>"},{"n":3,"class":3,"subclass":0,"protocol":0,"driver_errno":0,"driver":"usb_hid3: <Example Wireless Receiver, class 0/0, rev 2.00/1.06, addr 4>"},{"n":4,"class":3,"subclass":0,"protocol":0,"driver_errno":0,"driver":"usb_hid4: <Example Wireless Receiver, class 0/0, rev 2.00/1.06, addr 4>"}],"noperm":false,"uplink":false,"mounted":false,"excluded":"internal-bus","blocked":""},
+{"node":"/dev/usb/2.2.0","result":-6,"errno":{"open":6,"deviceinfo":0,"portpath":0,"plugtime":0,"devdesc":0,"fulldesc":0}},
+{"node":"/dev/usb/2.3.0","result":0,"errno":{"open":0,"deviceinfo":0,"portpath":0,"plugtime":0,"devdesc":0,"fulldesc":0},"bus":2,"index":3,"addr":6,"slot":"2-2.4","vid":"1209","pid":"0011","bcd":"0100","class":0,"subclass":0,"protocol":0,"speed":1,"config":1,"nconfigs":1,"plugtime":102584,"vendor":"Example","product":"Example Keyboard","serial":"","controller":null,"interfaces":[{"n":0,"class":3,"subclass":1,"protocol":1,"driver_errno":0,"driver":"usb_hid5: <Example Keyboard>"},{"n":1,"class":3,"subclass":1,"protocol":2,"driver_errno":0,"driver":"usb_hid6: <Example Keyboard>"}],"noperm":false,"uplink":false,"mounted":false,"excluded":"internal-bus","blocked":""}
+],
+"done":true}

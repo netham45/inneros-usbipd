@@ -4,9 +4,7 @@
  * run against it. The bus is described by an optional JSON file that is re-read whenever it changes, so plugging
  * and unplugging is rewriting the file (rename a new one over it):
  *
- *   {"buses":{"0":"104d:9108"},                       optional controller PCI ids; bus 0 defaults to the
- *                                                     PS5's internal controller, others to an APU controller
- *    "devices":[{"slot":"1-3","vid":"046d","pid":"c31c",                                   required
+ *   {"devices":[{"slot":"1-3","vid":"046d","pid":"c31c",                                   required
  *                "kind":"keyboard"|"storage"|"test"|"generic",                              default generic
  *                "vendor","product","serial","bcd":"0100","speed":"low"|"full"|"high"|"super",
  *                "class","subclass","protocol",
@@ -14,7 +12,8 @@
  *                "mounted","uplink","noperm","claim_fail","reattach": bool}]}
  *
  * Without a file there is a keyboard (1-1), a 4 MiB mass-storage disk (1-2), a test device (2-3.1) behind a hub
- * (2-3), a DualSense (1-4) and an internal Bluetooth radio (0-1).
+ * (2-3), a DualSense (1-4) and the PS5's Bluetooth radio (0-1). A described bus offers nothing unless it shows
+ * that radio (0e8d:3603 at 0-1), as on the PS5.
  *
  * keyboard  a boot-protocol keyboard that presses and releases Left Shift every 500 ms.
  * storage   Bulk-Only mass storage; block n holds byte (n * 31 + offset) & 0xff until written.

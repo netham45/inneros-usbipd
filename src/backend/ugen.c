@@ -5,6 +5,7 @@
  * claimed device. Nothing the importer sends can reach another node or another ioctl.
  */
 #include "ugen.h"
+#include "exclude.h"
 #include "usbip.h"
 #include "util.h"
 
@@ -146,6 +147,11 @@ static void destroy(struct ugen_handle *h)
 static int ugen_claim(struct backend *be, const struct usb_dev_info *info, void **handle, char *err, size_t errsz)
 {
     const struct ugen_flavor *flavor = ((struct ugen_backend *)be)->flavor;
+    /* Refused here as well as by the exclusion list: no caller gets the radio. */
+    if (excl_is_internal_radio(info, flavor->ps5_radio)) {
+        snprintf(err, errsz, "the PS5's own Bluetooth radio is never claimed");
+        return -EPERM;
+    }
     struct ugen_handle *h = calloc(1, sizeof(*h));
     if (!h) {
         snprintf(err, errsz, "out of memory");
@@ -490,7 +496,7 @@ struct backend *ugen_backend_new(const struct ugen_flavor *flavor)
     u->ops = (struct backend_ops){
         .name = flavor->name,
         .claim_slots = 8, /* Sony's table; stock FreeBSD is held to the same */
-        .fail_closed_bus = flavor->fail_closed_bus,
+        .ps5_radio = flavor->ps5_radio,
         .list = ugen_list_nodes,
         .probe = ugen_probe_node,
         .rescan = load_quirks,

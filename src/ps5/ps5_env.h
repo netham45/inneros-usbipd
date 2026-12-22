@@ -11,5 +11,7 @@ bool ps5_has_cap62(void);
 /* 0, or -1 when the credentials could not be changed. */
 int ps5_set_cap62(void);
 uint32_t ps5_firmware(void);
+/* A toast on the TV. */
+void ps5_notify(const char *text);
 
 #endif

@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Codec vectors, rule matching, exclusions, the export state machine and descriptor parsing. */
 #include "exclude.h"
+#include "fake.h"
 #include "export.h"
 #include "rules.h"
+#include <errno.h>
 #include "usbip.h"
 
 #include <stdio.h>
@@ -79,8 +81,7 @@ static struct usb_dev_info device(const char *slot, uint16_t vid, uint16_t pid, 
                                   uint8_t index, const char *driver)
 {
     /* Every device has bus address 1, as the first one behind an xhci controller does. */
-    struct usb_dev_info d = { .vid = vid, .pid = pid, .index = index, .addr = 1, .ctrl_known = true,
-                              .ctrl_vendor = 0x1022, .ctrl_device = 0x13ed };
+    struct usb_dev_info d = { .vid = vid, .pid = pid, .index = index, .addr = 1 };
     snprintf(d.slot, sizeof(d.slot), "%s", slot);
     d.bus = (uint8_t)atoi(slot);
     snprintf(d.serial, sizeof(d.serial), "%s", serial);
@@ -137,10 +138,67 @@ static void rules(void)
     }
 }
 
-static enum excl_id hard(struct usb_dev_info d, bool fail_closed)
+/* On a PS5 whose own radio has been identified. */
+static enum excl_id hard(struct usb_dev_info d)
 {
-    struct excl_env env = { 8, fail_closed };
+    struct excl_env env = { 8, true, true };
     return exclude_check(&d, &env, false).hard;
+}
+
+static struct usb_dev_info bt(const char *slot, uint16_t vid, uint16_t pid)
+{
+    struct usb_dev_info d = device(slot, vid, pid, "", 0xe0, 2, "");
+    d.cls = 0xe0;
+    d.subcls = d.proto = 1;
+    return d;
+}
+
+static void radio(void)
+{
+    struct usb_dev_info own = bt("0-1", 0x0e8d, 0x3603);
+    CHECK(excl_identifies_radio(&own) && hard(own) == EX_INTERNAL_RADIO);
+    /* A dongle of another make is the guest's to use, on the radio's bus too. */
+    CHECK(hard(bt("1-2", 0x0a12, 0x0001)) == EX_NONE);
+    CHECK(hard(bt("0-2", 0x0a12, 0x0001)) == EX_NONE);
+    CHECK(hard(bt("0-1.2", 0x0a12, 0x0001)) == EX_NONE);
+    /* The radio's model elsewhere cannot be told apart from it, and does not count as finding it. */
+    struct usb_dev_info twin = bt("1-2", 0x0e8d, 0x3603);
+    CHECK(hard(twin) == EX_INTERNAL_RADIO && !excl_identifies_radio(&twin));
+    /* Nor can anything else on the radio's port. */
+    CHECK(hard(bt("0-1", 0x0e8d, 0x3604)) == EX_INTERNAL_RADIO);
+    /* Until the radio is identified nothing is offered; a system without one is not held to it. */
+    struct usb_dev_info dongle = bt("1-2", 0x0a12, 0x0001);
+    struct excl_env unidentified = { 8, true, false }, stock = { 8, false, false };
+    CHECK(exclude_check(&dongle, &unidentified, false).hard == EX_NO_RADIO);
+    CHECK(exclude_check(&dongle, &stock, false).hard == EX_NONE);
+    CHECK(exclude_check(&twin, &stock, false).hard == EX_INTERNAL_RADIO);
+}
+
+/* The backend refuses by itself, whatever the caller decided. */
+static void claim_refusal(void)
+{
+    struct backend *be = fake_backend_new(NULL);
+    static const char *const slots[] = { "0-1", "1-2" };
+    for (unsigned i = 0; i < 2; i++) {
+        struct usb_dev_info d = bt(slots[i], 0x0e8d, 0x3603);
+        void *handle = NULL;
+        char err[160] = "";
+        CHECK(be->ops->claim(be, &d, &handle, err, sizeof(err)) == -EPERM && !handle);
+        CHECK(strstr(err, "never claimed"));
+    }
+    fake_backend_free(be);
+}
+
+static void uplink_fallback(void)
+{
+    struct usb_dev_info ure = device("1-1", 0x0bda, 0x8153, "", 0xff, 2, "ure0");
+    struct usb_dev_info disk = device("1-1", 0x0781, 1, "", 8, 2, "umass0");
+    static const struct excl_live_if same[] = { { "ue0", "ure0" } }, other[] = { { "wlan0", "wlan0" } },
+                                     unknown[] = { { "ue0", "" } };
+    CHECK(excl_uplink_fallback(&ure, same, 1));
+    CHECK(!excl_uplink_fallback(&ure, other, 1));
+    CHECK(excl_uplink_fallback(&ure, unknown, 1)); /* net.ue.0.%parent did not answer */
+    CHECK(!excl_uplink_fallback(&disk, unknown, 1));
 }
 
 /* The console's three buses (plan 2.1): root hubs on each, one composite radio on the south bridge's. */
@@ -152,46 +210,31 @@ static void exclusions(void)
         snprintf(slot, sizeof(slot), "%d-0", bus);
         d = device(slot, 0, 0, "", 9, 1, "uhub0");
         d.cls = 9;
-        CHECK(hard(d, true) == EX_HUB);
+        CHECK(hard(d) == EX_HUB);
     }
-    d = device("0-1", 0x0e8d, 0x7961, "", 0xe0, 2, "");
-    d.ctrl_vendor = 0x104d;
-    d.ctrl_device = 0x9108;
-    CHECK(hard(d, true) == EX_INTERNAL_BUS);
-    d.cls = 0xe0;
-    d.subcls = d.proto = 1;
-    CHECK(hard(d, true) == EX_INTERNAL_BT);
+    d = bt("1-2", 0x0a12, 0x0001);
     snprintf(d.iface[0].driver, sizeof(d.iface[0].driver), "btts0");
-    CHECK(hard(d, true) == EX_BT_DRIVER);
-    /* The same radio as an external dongle is the guest's to use. */
-    d = device("1-2", 0x0a12, 0x0001, "", 0xe0, 2, "");
-    d.cls = 0xe0;
-    d.subcls = d.proto = 1;
-    CHECK(hard(d, true) == EX_NONE);
-    /* A bus nobody can identify. */
-    d.ctrl_known = false;
-    CHECK(hard(d, true) == EX_INTERNAL_BT);
-    CHECK(hard(d, false) == EX_NONE);
+    CHECK(hard(d) == EX_BT_DRIVER);
 
-    CHECK(hard(device("1-1", 0x054c, 0x0ce6, "", 3, 2, "usb_hid0"), true) == EX_SONY_HID);
-    CHECK(hard(device("1-1", 0x054c, 0x1234, "", 8, 2, "umass0"), true) == EX_NONE); /* a Sony flash drive */
+    CHECK(hard(device("1-1", 0x054c, 0x0ce6, "", 3, 2, "usb_hid0")) == EX_SONY_HID);
+    CHECK(hard(device("1-1", 0x054c, 0x1234, "", 8, 2, "umass0")) == EX_NONE); /* a Sony flash drive */
     static const char *const accessories[] = { "hmd0", "hmd_hid1", "hmd2_cam0", "camera_dfu0", "usb_dongle0",
                                                "ujedi_dfu0", "luke0", "mas0", "s3da0" };
     for (size_t i = 0; i < sizeof(accessories) / sizeof(accessories[0]); i++)
-        CHECK(hard(device("1-1", 0x1234, 1, "", 0xff, 2, accessories[i]), true) == EX_SONY_ACCESSORY);
-    CHECK(hard(device("1-1", 0x1234, 1, "", 0xff, 2, "umass0"), true) == EX_NONE);
-    CHECK(hard(device("1-1", 0x0951, 0x16a4, "", 8, 2, "umass0"), true) == EX_NONE);
+        CHECK(hard(device("1-1", 0x1234, 1, "", 0xff, 2, accessories[i])) == EX_SONY_ACCESSORY);
+    CHECK(hard(device("1-1", 0x1234, 1, "", 0xff, 2, "umass0")) == EX_NONE);
+    CHECK(hard(device("1-1", 0x0951, 0x16a4, "", 8, 2, "umass0")) == EX_NONE);
     d = device("1-1", 0x0951, 0x16a4, "", 8, 2, "umass0");
     d.noperm = true;
-    CHECK(hard(d, true) == EX_NO_PERM);
+    CHECK(hard(d) == EX_NO_PERM);
     d = device("1-1", 0x0bda, 0x8153, "", 0xff, 2, "ure0");
-    CHECK(hard(d, true) == EX_NONE);
+    CHECK(hard(d) == EX_NONE);
     d.uplink = true;
-    CHECK(hard(d, true) == EX_PS5_UPLINK);
+    CHECK(hard(d) == EX_PS5_UPLINK);
 
     d = device("1-1", 0x0781, 1, "", 8, 2, "umass0");
     d.mounted = true;
-    struct excl_env env = { 8, true };
+    struct excl_env env = { 8, true, true };
     CHECK(exclude_check(&d, &env, false).block == BL_STORAGE_MOUNTED);
     CHECK(exclude_check(&d, &env, true).block == EX_NONE);
     env.free_slots = 0;
@@ -249,6 +292,9 @@ int main(void)
     codec();
     rules();
     exclusions();
+    radio();
+    claim_refusal();
+    uplink_fallback();
     export_machine();
     descriptors();
     if (failures) {
