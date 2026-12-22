@@ -1,40 +1,62 @@
-# inneros-usbipd
+# InnerOS USBIPD
 
-A USB/IP server that runs as a payload on a jailbroken PS5 and hands chosen USB devices to a Linux guest, whose own
-drivers then drive them. It is part of InnerOS; the InnerOS manager starts and controls it.
+![InnerOS Banner](https://i.imgur.com/dEPe7Hf.png)
 
-## What it does
+---
 
-* Takes a device away from the console's driver only when a rule matches it and a session is running, and gives it
-  back when the rule or the session ends, when the control connection closes, or when the process exits.
-* Rules name a model (`vid`/`pid`), one device (`vid`/`pid`/`serial`) or a port (`slot`).
-* Speaks USB/IP 1.1.1 on `127.0.0.1:3240`, and a line-based JSON control protocol on `127.0.0.1:9643`
-  (`src/proto/control.h`).
-* Never offers hubs, the console's own Bluetooth radio, Sony controllers and accessories, or the adapter carrying the
-  console's network. It offers nothing at all until it has identified the console's radio (10.60: `0e8d:3603` on port
-  `0-1`).
+## About InnerOS
 
-## State
+[InnerOS](https://netham45.org/inneros.html) runs unmodified x86-64 Linux distributions and applications on PlayStation 5 without replacing GameOS. A modified Linux Kernel Library (LKL) provides Linux syscalls, process semantics, and memory management while GameOS handles scheduling and hardware access. Linux code executes directly on the console's x86-64 processor.
 
-Tested against emulated devices on stock FreeBSD 11.4 and 14.4 (keyboard, mouse, mass storage, audio output, Ethernet,
-serial) and against the fake backend on Linux. On a PS5 (firmware 10.60) only the read-only device listing and one
-bounded keyboard claim have been run. Not tested: webcams, Bluetooth dongles, isochronous input, UAS (not
-implemented), firmware 13.60.
+The PS5 configuration runs as a foreground game session, with a Linux desktop, graphics, audio, input, storage, and networking provided through the InnerOS components. FreeBSD is also supported as a development host. InnerOS releases are free; [Patreon](https://www.patreon.com/InnerOS) is an optional way to support development.
 
-## Building
 
-    make test                 # host tests with invented devices, under ASan and UBSan (Linux, python3)
-    make ps5                  # build/ps5/usbipd.elf and usbipd-list.elf; needs the SDK named in sdk.lock.json,
-                              # unpacked as ./.sdk or given as PS5_PAYLOAD_SDK
-    make freebsd              # the daemon for stock FreeBSD, run on FreeBSD
-    make release              # build/release/: the payload, its manifest, checksums and the source
+---
 
-`usbipd-list.elf` only reads: it prints what the console's USB stack shows and claims nothing.
-`make ps5-claim CLAIM_SLOT=1-1 CLAIM_ID=vid:pid` builds a payload that claims that one device for 20 seconds, counts
-its reports and gives it back.
+## About This Repo
 
-`tests/vm.py` runs the daemon against QEMU's USB devices in a FreeBSD guest started by `tests/vm_guest.sh`.
+**InnerOS-USBIPD** is the USB/IP server that lends USB devices plugged into the PS5 to the Linux guest, whose own drivers then drive them. It runs as a PS5 payload that the [InnerOS-Launcher](https://github.com/netham45/InnerOS-Launcher) manager starts and controls; the [InnerOS-Kernel](https://github.com/netham45/InnerOS-Kernel) core imports the devices over loopback.
 
-## Licence
+A device is taken from the console's driver only while a session is running and a rule matches it, by model (`vid`/`pid`), by one unit (`vid`/`pid`/`serial`) or by port (`slot`). It is given back when the rule or the session ends, when the manager's control connection closes, or when the process exits. Hubs, the console's own Bluetooth radio, Sony controllers and accessories, and the adapter carrying the console's network are never offered, and nothing is offered until the console's radio has been identified.
 
-GPL-3.0-or-later, see `COPYING`.
+The daemon has been tested against emulated keyboard, mouse, mass-storage, audio and Ethernet devices on stock FreeBSD 11.4 and 14.4, and against invented devices on Linux. On a PS5 (firmware 10.60) only the device listing and one time-limited keyboard claim have been run. Mass storage has been verified only on emulated disks, so do not trust it with data you cannot lose. Webcams, Bluetooth dongles and isochronous input are untested, UAS is not implemented, and firmware 13.60 has not been tried.
+
+---
+
+## Technical Usage
+
+### Build and test on Linux
+
+A C toolchain and Python 3 are enough. The tests run the daemon with invented devices under AddressSanitizer and UndefinedBehaviorSanitizer.
+
+```sh
+make test
+make host    # build/host/usbipd; --export-all serves a keyboard, a disk and a test device
+```
+
+### Build the PS5 payloads
+
+Unpack the PS5 Payload SDK named in [`sdk.lock.json`](sdk.lock.json) as `./.sdk`, or point `PS5_PAYLOAD_SDK` at it.
+
+```sh
+make ps5        # build/ps5/usbipd.elf and usbipd-list.elf
+make release    # build/release/: usbipd.elf, its manifest, the source and SHA256SUMS
+```
+
+`usbipd-list.elf` only reads: it prints what the console's USB stack shows and claims nothing. `make ps5-claim CLAIM_SLOT=1-1 CLAIM_ID=vid:pid` builds a payload that claims that one device for 20 seconds, counts its reports and gives it back.
+
+### Protocols
+
+The daemon speaks USB/IP 1.1.1 on `127.0.0.1:3240` and a line-based JSON control protocol on `127.0.0.1:9643`, described in [`src/proto/control.h`](src/proto/control.h). It exits, releasing every device, when the control connection closes.
+
+### Test on FreeBSD
+
+`make freebsd` builds the daemon for stock FreeBSD. [`tests/vm_guest.sh`](tests/vm_guest.sh) starts a QEMU guest and [`tests/vm.py`](tests/vm.py) runs the daemon against QEMU's USB devices in it, including unplugging and killing the daemon.
+
+---
+
+## Credits
+
+Uses the FreeBSD `usb(4)` user interface, the Linux [USB/IP protocol](https://docs.kernel.org/usb/usbip_protocol.html), and the [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk).
+
+License: **GPL-3.0-or-later**. See [COPYING](COPYING) and the source headers.
