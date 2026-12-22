@@ -407,10 +407,21 @@ static int find_slot(struct engine *e, unsigned epi, const struct usb_ep_desc *d
 
 /* ---- transfers ------------------------------------------------------------------------------------------ */
 
+/* Whether a transfer the backend moves in pieces is in flight: its later pieces are not queued yet, so nothing
+ * may be queued behind it. */
+static bool in_pieces(const struct engine *e, unsigned epi)
+{
+    for (unsigned s = 0; s < UB_MAX_SLOTS; s++) {
+        const struct slot *sl = &e->slot[s];
+        if (sl->urb && sl->epi == epi && !sl->urb->npackets && sl->urb->len > BULK_SLOT_BYTES) return true;
+    }
+    return false;
+}
+
 static void start_endpoint(struct engine *e, unsigned epi)
 {
     struct epq *q = &e->ep[epi];
-    while (q->head && !q->halting && !e->dead && !e->quiescing) {
+    while (q->head && !q->halting && !e->dead && !e->quiescing && !in_pieces(e, epi)) {
         struct urb *u = q->head;
         const struct usb_ep_desc *d = usb_config_ep(e->cfg, e->alt, u->ep);
         int s = d ? find_slot(e, epi, d, u) : -LX_ENOENT;

@@ -223,6 +223,25 @@ def mouse(vm):
     return slot, dev
 
 
+def plug_cycles(vm, cycles=20):
+    """Plugging and pulling the same kind of device again and again leaves no claim or slot behind."""
+    vm.ctl.rules(rule({"vid": "0627", "pid": "0001"}))
+    vm.until(lambda: vm.ctl.status()["slots"]["used"] == 1)
+    for i in range(cycles):
+        vm.qmp.plug("usb-mouse", "mouse")
+        slot = vm.until(lambda: next((d["slot"] for d in vm.devices().values() if d["product"] == "QEMU USB Mouse"),
+                                     None))
+        dev = vm.attach(slot)
+        pending = dev.submit(1, IN, length=4)
+        vm.qmp.unplug("mouse")
+        r = dev.wait(pending)
+        assert r["status"] in (0, -ENODEV), (i, r)
+        dev.eof()
+        vm.until(lambda: slot not in vm.exported())
+        vm.until(lambda: vm.ctl.status()["slots"]["used"] == 1)
+    step("%d plug cycles: each claimed, served and freed" % cycles)
+
+
 class Bot:
     def __init__(self, dev, ifaces):
         self.dev, self.tag = dev, 0
@@ -318,7 +337,10 @@ def storage(vm):
 
 def storage_xhci(vm):
     """The disk behind xhci, as the console's ports are: growing transfers, ones over 64 KiB and short ones."""
-    vm.qmp.plug("usb-storage", "msd", bus="xhci.0", drive="stick")
+    # QEMU keeps the node of a disk pulled during a read, so this plug gets its own.
+    node = "stick%d" % time.monotonic_ns()
+    vm.qmp.command("blockdev-add", driver="file", filename=vm.stick, locking="off", **{"node-name": node})
+    vm.qmp.plug("usb-storage", "msd", bus="xhci.0", drive=node)
     slot = vm.until(lambda: next((d["slot"] for d in vm.devices().values() if "HARDDRIVE" in d["product"]), None), 20)
     vm.until(lambda: vm.guest("ls /dev/da0 2>/dev/null || true").strip(), 20)
     vm.ctl.rules(rule({"slot": slot}))
@@ -341,6 +363,13 @@ def storage_xhci(vm):
     dev.wait(dev.submit(bot.ep_out, OUT, data=cbw))
     r = dev.wait(dev.submit(bot.ep_in, IN, length=200000))
     assert (r["status"], r["data"]) == (0, image[40 * 512:48 * 512]), (r["status"], r["actual"])
+    assert dev.wait(dev.submit(bot.ep_in, IN, length=13))["data"][:4] == b"USBS"
+    # Several long transfers queued on one endpoint at once keep their order.
+    cbw = struct.pack("<4sIIBBB16s", b"USBC", 501, 1 << 20, 0x80, 0, 10,
+                      struct.pack(">BBIBHB", 0x28, 0, 40, 0, 2048, 0))
+    dev.wait(dev.submit(bot.ep_out, OUT, data=cbw))
+    queued = [dev.submit(bot.ep_in, IN, length=1 << 18) for _ in range(4)]
+    assert b"".join(dev.wait(s)["data"] for s in queued) == image[40 * 512:(40 + 2048) * 512]
     assert dev.wait(dev.submit(bot.ep_in, IN, length=13))["data"][:4] == b"USBS"
     for count in (1, 8, 17, 64, 129, 2048):
         data = os.urandom(count * 512)
@@ -493,7 +522,7 @@ def main():
     ap.add_argument("--stick", required=True)
     ap.add_argument("--control-port", type=int, default=19643)
     ap.add_argument("--port", type=int, default=13240)
-    ap.add_argument("--only", choices=("storage", "audio", "network"), help="run one hot-plugged class")
+    ap.add_argument("--only", choices=("storage", "storage_xhci", "audio", "network"), help="run one hot-plugged class")
     args = ap.parse_args()
     vm = Vm(args)
     for stale in ("mouse", "msd", "audio", "net"):
@@ -504,7 +533,7 @@ def main():
     time.sleep(1)
     vm.start()
     if args.only:
-        {"storage": storage, "audio": audio, "network": network}[args.only](vm)
+        {"storage": storage, "storage_xhci": storage_xhci, "audio": audio, "network": network}[args.only](vm)
         return
 
     status = vm.ctl.status()
@@ -537,6 +566,7 @@ def main():
     storage_xhci(vm)
     audio(vm)
     network(vm)
+    plug_cycles(vm)
 
     # Client loss keeps the claim; the next importer works.
     vm.ctl.rules(rule({"vid": "0627", "pid": "0001"}))
