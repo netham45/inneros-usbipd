@@ -588,6 +588,14 @@ int engine_job_done(struct engine *e, struct usb_dev_info *info)
             memset(e->alt, 0, sizeof(e->alt));
         }
         if (!result) {
+            /* refresh reads the device; what the system knows around it was settled before the claim, and an
+             * unknown controller would read as an internal bus and take the device back. */
+            j->info.noperm = info->noperm;
+            j->info.ctrl_known = info->ctrl_known;
+            j->info.ctrl_vendor = info->ctrl_vendor;
+            j->info.ctrl_device = info->ctrl_device;
+            j->info.uplink = info->uplink;
+            j->info.mounted = info->mounted;
             usb_info_free(info);
             *info = j->info;
             memset(&j->info, 0, sizeof(j->info));

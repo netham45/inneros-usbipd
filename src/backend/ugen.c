@@ -229,8 +229,10 @@ static int ugen_present(void *handle)
     if (ioctl(h->fd, USB_GET_PLUGTIME, &plugtime) || plugtime != h->plugtime) return -ENODEV;
     for (unsigned i = 0; i < h->nifaces; i++) {
         char driver[24];
-        if (h->claimed[i] && !ugen_iface_driver(h->fd, i, driver, sizeof(driver), NULL, 0) && driver[0])
+        if (h->claimed[i] && !ugen_iface_driver(h->fd, i, driver, sizeof(driver), NULL, 0) && driver[0]) {
+            logmsg("%s attached to claimed interface %u", driver, i);
             return -EBUSY;
+        }
     }
     return 0;
 }

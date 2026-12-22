@@ -339,6 +339,18 @@ class Transfers(Case):
         self.assertEqual(dev.set_interface(1, 0)["status"], 0)
         self.assertEqual(dev.wait(dev.submit(4, IN, length=1600, iso=iso))["status"], -ENOENT)
 
+    def test_configuration_change_keeps_the_claim(self):
+        dev = self.attach("2-3.1")
+        pending = dev.submit(3, IN, length=16)
+        self.assertEqual(dev.set_configuration(2)["status"], 0)
+        self.assertEqual(dev.set_configuration(3)["status"], -EPIPE)
+        time.sleep(1.2)  # a few polls
+        self.assertEqual(self.status_of("2-3.1")["state"], "attached")
+        self.assertEqual(devlist(self.port)[0]["config"], 2)
+        dev.wait(dev.submit(2, OUT, data=b"still here"))
+        self.assertEqual(dev.wait(dev.submit(1, IN, length=64))["data"], b"still here")
+        self.assertEqual(dev.wait(dev.unlink(pending))["status"], -ECONNRESET)
+
     def test_control_stall_halt_and_unlink(self):
         dev = self.attach("2-3.1")
         self.assertEqual(dev.control(0x40, 1, data=b"hello")["actual"], 5)

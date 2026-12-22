@@ -271,7 +271,7 @@ void devices_scan(struct server *s)
             if (rc == -ENODEV) {
                 devices_gone(s, d);
             } else if (rc == -EBUSY && d->state != EXP_RELEASING) {
-                snprintf(d->error, sizeof(d->error), "a PS5 driver attached to the claimed device");
+                snprintf(d->error, sizeof(d->error), "a host driver attached to the claimed device");
                 logmsg("%s: %s", d->info.slot, d->error);
                 start_release(s, d);
             }

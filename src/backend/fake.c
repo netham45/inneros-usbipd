@@ -46,6 +46,7 @@ struct fhandle {
     uint32_t plugtime;
     struct fslot s[UB_MAX_SLOTS];
     uint64_t order;
+    uint8_t config;
     uint8_t alt[USB_MAX_IFACES];
     uint8_t halted[32];
     bool key_down;
@@ -483,6 +484,7 @@ static int fake_claim(struct backend *be, const struct usb_dev_info *info, void 
         h->d = d;
         h->plugtime = d->plugtime;
         h->st = ST_CBW;
+        h->config = 1;
         *handle = h;
     } else {
         free(h);
@@ -517,6 +519,16 @@ static int fake_refresh(void *handle, struct usb_dev_info *info)
     struct fhandle *h = handle;
     pthread_mutex_lock(&h->f->lock);
     int rc = gone(h) ? -LX_ENODEV : fill_info(h->f, h->d, info);
+    if (!rc) {
+        /* Like usb(4), report only what the device itself says. */
+        info->config[5] = h->config;
+        info->config_value = h->config;
+        info->ctrl_known = false;
+        info->ctrl_vendor = info->ctrl_device = 0;
+        info->noperm = info->uplink = info->mounted = false;
+        for (unsigned i = 0; i < info->nifaces; i++)
+            info->iface[i].driver[0] = 0;
+    }
     pthread_mutex_unlock(&h->f->lock);
     return rc;
 }
@@ -979,8 +991,13 @@ static int fake_clear_halt(void *handle, int slot, uint8_t ep)
 
 static int fake_set_config(void *handle, uint8_t value)
 {
-    (void)handle;
-    return value == 1 ? 0 : -LX_EPIPE;
+    struct fhandle *h = handle;
+    /* The test device also answers to configuration 2, a copy of the first. */
+    if (value != 1 && !(value == 2 && h->d->kind == K_TEST)) return -LX_EPIPE;
+    pthread_mutex_lock(&h->f->lock);
+    h->config = value;
+    pthread_mutex_unlock(&h->f->lock);
+    return 0;
 }
 
 static int fake_set_interface(void *handle, uint8_t iface, uint8_t alt)
@@ -996,6 +1013,7 @@ static int fake_set_interface(void *handle, uint8_t iface, uint8_t alt)
 static const struct backend_ops fake_ops = {
     .name = "fake",
     .claim_slots = 8,
+    .fail_closed_bus = true, /* as on the PS5; every fake bus names its controller */
     .list = fake_list,
     .probe = fake_probe,
     .rescan = fake_rescan,
