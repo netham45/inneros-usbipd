@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """usbipd on stock FreeBSD against QEMU's emulated USB devices (plan phase P2).
 
-Runs on the QEMU host. The guest was started with -device qemu-xhci,id=xhci, -device usb-ehci,id=ehci, a
-usb-kbd with id kbd, a QMP socket, a blockdev "stick"
-(raw file), a netdev "n1" (user) and an audiodev "snd"; usbipd is built in the guest at BINARY, and its two
-ports are forwarded to the host. usage: vm.py --qmp S --ssh "ssh ... root@host" --binary PATH --stick FILE
+Runs on the QEMU host against the guest tests/vm_guest.sh starts, with usbipd built in the guest at BINARY
+(make freebsd, optionally with sanitizer CFLAGS). usage:
+vm.py --qmp DIR/qmp.sock --stick DIR/stick.img --ssh "ssh ... -p PORT root@127.0.0.1" [--binary PATH]
 """
 import argparse
 import hashlib
@@ -68,7 +67,14 @@ class Vm:
         remote = "/bin/sh -c " + shlex.quote(command)
         return subprocess.run(self.ssh + [remote], capture_output=True, text=True, timeout=60, check=True).stdout
 
+    def check_log(self):
+        log = self.guest("cat /tmp/usbipd.log 2>/dev/null || true")
+        assert "Sanitizer" not in log and "runtime error" not in log, log
+        return log
+
     def start(self):
+        if self.ctl:
+            self.check_log()
         self.guest("pkill -x usbipd; sleep 0.3; nohup %s > /tmp/usbipd.log 2>&1 < /dev/null &" % self.binary)
         deadline = time.monotonic() + 10
         while True:
@@ -497,7 +503,8 @@ def main():
         time.sleep(0.2)
     step("controller loss: usbipd released its claims and exited, ukbd attached again")
     print("daemon log:")
-    print(vm.guest("cat /tmp/usbipd.log; dmesg | grep -iE 'panic|witness|lock order' | head || true"))
+    print(vm.check_log())
+    print(vm.guest("dmesg | grep -iE 'panic|witness|lock order' | head || true"))
 
 
 if __name__ == "__main__":

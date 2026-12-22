@@ -166,11 +166,15 @@ class ControlProtocol(Case):
         self.assertEqual(by_slot["1-4"]["matched_rules"], [3, 4])
 
     def test_disabling_a_rule_releases(self):
-        dev = self.attach("1-1")
-        self.ctl.rules(rule({"slot": "1-1"}, enabled=False))
+        dev = self.attach("2-3.1")
+        pending = dev.submit(3, IN, length=16)
+        dev.quiet(0.2)
+        self.ctl.rules(rule({"slot": "2-3.1"}, enabled=False))
+        r = dev.recv()
+        self.assertEqual((r["seqnum"], r["status"]), (pending, -ENODEV))
         dev.eof()
         self.until(lambda: self.exported() == [])
-        self.until(lambda: self.status_of("1-1")["state"] == "visible")
+        self.until(lambda: self.status_of("2-3.1")["state"] == "visible")
         self.assertEqual(self.ctl.status()["slots"]["used"], 0)
 
     def test_session_end_releases(self):

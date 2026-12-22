@@ -63,6 +63,12 @@ static void sooner(uint64_t *deadline, uint64_t t)
     if (t && (!*deadline || t < *deadline)) *deadline = t;
 }
 
+/* Whether the loop has completions to wait for. Once a release starts the handle belongs to its worker. */
+static bool transferring(const struct device *d)
+{
+    return d->eng && d->state != EXP_RELEASING && engine_has_active(d->eng);
+}
+
 static void serve(struct server *s)
 {
     struct pollfd p[5 + MAX_CONNS + MAX_DEVICES];
@@ -85,7 +91,7 @@ static void serve(struct server *s)
         for (unsigned i = 0; i < MAX_DEVICES; i++) {
             struct device *d = &s->dev[i];
             dev_at[i] = -1;
-            if (!d->eng || d->state == EXP_RELEASING || !engine_has_active(d->eng)) continue;
+            if (!transferring(d)) continue;
             int fd = s->be->ops->fd(d->handle);
             if (fd >= 0) {
                 dev_at[i] = (int)n;
@@ -120,7 +126,7 @@ static void serve(struct server *s)
             if (s->conns[i]) conn_io(s, s->conns[i], conn_at[i] >= 0 ? p[conn_at[i]].revents : 0, now);
         for (unsigned i = 0; i < MAX_DEVICES; i++) {
             struct device *d = &s->dev[i];
-            if (!d->eng || !engine_has_active(d->eng)) continue;
+            if (!transferring(d)) continue;
             short rev = dev_at[i] >= 0 ? p[dev_at[i]].revents : 0;
             if (rev || s->be->ops->fd(d->handle) < 0) devices_io(s, d, rev);
         }
