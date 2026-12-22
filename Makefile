@@ -4,6 +4,7 @@
 #   make freebsd   build/freebsd/usbipd, usbipd-list and usbipd-claim, run on FreeBSD
 #   make ps5       build/ps5/usbipd.elf and usbipd-list.elf (PS5_PAYLOAD_SDK, default ./.sdk, pinned in sdk.lock.json)
 #   make ps5-claim CLAIM_SLOT=1-1 CLAIM_ID=1209:0001       build/ps5/usbipd-claim.elf for that one device
+#   make release   build/release/: usbipd.elf, usbipd.manifest.json, the source tarball and SHA256SUMS
 # GNU and BSD make both read this file.
 
 CC ?= cc
@@ -18,7 +19,7 @@ UGEN = src/backend/ugen_scan.c src/backend/ugen.c
 HEADERS = src/*/*.h
 SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-.PHONY: all host asan unit test freebsd ps5 ps5-claim clean
+.PHONY: all host asan unit test freebsd ps5 ps5-claim release clean
 all: host
 
 host: build/host/usbipd
@@ -83,6 +84,20 @@ ps5-claim:
 	mkdir -p build/ps5
 	$(PS5_CC) $(PS5_FLAGS) '-DCLAIM_SLOT="$(CLAIM_SLOT)"' '-DCLAIM_ID="$(CLAIM_ID)"' $(CLAIM) src/backend/sony.c \
 		src/ps5/ps5_env.c $(PS5_LINK) -o build/ps5/usbipd-claim.elf
+
+RELEASE = build/release
+
+# From a clean tree only, so that the manifest's commit and the tarball are what the payload was built from.
+release:
+	test -z "$$(git status --porcelain)"
+	rm -rf $(RELEASE) build/ps5/usbipd.elf
+	$(MAKE) build/ps5/usbipd.elf
+	mkdir -p $(RELEASE)
+	cp build/ps5/usbipd.elf $(RELEASE)/
+	printf '{"repo":"netham45/inneros-usbipd","commit":"%s","files":[{"name":"usbipd.elf","size":%s}]}\n' \
+		"$$(git rev-parse HEAD)" "$$(wc -c < $(RELEASE)/usbipd.elf | tr -d ' ')" > $(RELEASE)/usbipd.manifest.json
+	git archive --format=tar.gz --prefix=inneros-usbipd/ -o $(RELEASE)/inneros-usbipd-source.tar.gz HEAD
+	cd $(RELEASE) && sha256sum usbipd.elf usbipd.manifest.json inneros-usbipd-source.tar.gz > SHA256SUMS
 
 clean:
 	rm -rf build
