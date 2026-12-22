@@ -1,0 +1,69 @@
+name: Build and release usbipd
+
+# A v* tag builds the release files from that commit and publishes them. A manual run only builds them.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      LLVM_CONFIG: /usr/bin/llvm-config-18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install the pinned compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18
+          test "$(clang-18 -dumpversion)" = 18.1.3
+      - name: Test on the host
+        run: make test
+      - name: Install the payload SDK named in sdk.lock.json
+        run: |
+          archive="$RUNNER_TEMP/sdk.zip"
+          curl -fsSL -o "$archive" "$(jq -r .url sdk.lock.json)"
+          echo "$(jq -r .sha256 sdk.lock.json)  $archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/sdk"
+          mv "$RUNNER_TEMP/sdk/$(jq -r .name sdk.lock.json)" .sdk
+      - name: Build the release files
+        run: make release
+      - name: Check that the payload is stripped and names no build path
+        run: |
+          elf=build/release/usbipd.elf
+          if readelf -S "$elf" | grep -qE '\.(symtab|debug_)'; then echo 'payload is not stripped' >&2; exit 1; fi
+          if grep -a -F -e "$GITHUB_WORKSPACE" -e /home/ "$elf"; then echo 'payload names a build path' >&2; exit 1; fi
+          (cd build/release && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: build/release/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: release
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --prerelease -- "$GITHUB_REF_NAME" release/*

@@ -65,7 +65,7 @@ build/freebsd/usbipd-claim: $(CLAIM) src/backend/freebsd.c tests/list_env_freebs
 
 PS5_PAYLOAD_SDK ?= .sdk
 PS5_CC = $(PS5_PAYLOAD_SDK)/bin/prospero-clang
-PS5_FLAGS = -O2 -g $(WARN) $(INCLUDES) -DUSBIPD_SONY -ffunction-sections -fdata-sections
+PS5_FLAGS = -O2 -g -ffile-prefix-map=$(CURDIR)=. $(WARN) $(INCLUDES) -DUSBIPD_SONY -ffunction-sections -fdata-sections
 PS5_LINK = -Wl,--gc-sections -lkernel_sys
 
 ps5: build/ps5/usbipd.elf build/ps5/usbipd-list.elf
@@ -94,6 +94,7 @@ release:
 	$(MAKE) build/ps5/usbipd.elf
 	mkdir -p $(RELEASE)
 	cp build/ps5/usbipd.elf $(RELEASE)/
+	$(PS5_PAYLOAD_SDK)/bin/prospero-strip --strip-all $(RELEASE)/usbipd.elf
 	printf '{"repo":"netham45/inneros-usbipd","commit":"%s","files":[{"name":"usbipd.elf","size":%s}]}\n' \
 		"$$(git rev-parse HEAD)" "$$(wc -c < $(RELEASE)/usbipd.elf | tr -d ' ')" > $(RELEASE)/usbipd.manifest.json
 	git archive --format=tar.gz --prefix=inneros-usbipd/ -o $(RELEASE)/inneros-usbipd-source.tar.gz HEAD
