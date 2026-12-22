@@ -353,6 +353,26 @@ def storage_xhci(vm):
     vm.until(lambda: not vm.guest("ls /dev/da0 2>/dev/null || true").strip(), 20)
 
 
+def loaded_driver(vm, slot, dev):
+    """A driver module loaded during a claim makes usb(4) probe every interface again."""
+    vm.guest("kldunload if_axge 2>/dev/null; kldload if_axge")
+    p = dev.submit(1, IN, length=8)
+    time.sleep(2)
+    assert "ukbd" not in vm.host_drivers(slot), vm.host_drivers(slot)
+    assert slot in [d["slot"] for d in vm.devices().values() if d["state"] == "attached"], vm.ctl.status()
+    # The transfer pending while the driver held the endpoint may have completed or failed; an importer asks again.
+    if dev.arrived(p):
+        dev.wait(p)
+        p = dev.submit(1, IN, length=8)
+    vm.qmp.key("f", True)
+    r = dev.wait(p)
+    assert r["status"] == 0 and r["data"][2] == 0x09, r
+    vm.qmp.key("f", False)
+    assert dev.wait(dev.submit(1, IN, length=8))["data"][2] == 0
+    vm.guest("kldunload if_axge")
+    step("keyboard: stays claimed when a driver module is loaded")
+
+
 def audio(vm):
     vm.qmp.plug("usb-audio", "audio", audiodev="snd")
     slot = vm.until(lambda: next((d["slot"] for d in vm.devices().values() if "Audio" in d["product"]), None))
@@ -495,6 +515,7 @@ def main():
     step("list: keyboard at %s owned by %s, root hub excluded" % (kbd, vm.drivers(kbd)))
     vm.ctl.rules(rule({"vid": "0627", "pid": "0001"}))
     dev = keyboard(vm, kbd)
+    loaded_driver(vm, kbd, dev)
 
     mouse_slot, mdev = mouse(vm)
     # Read out the motion still queued in the device until a transfer stays pending.

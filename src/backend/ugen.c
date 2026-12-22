@@ -20,6 +20,8 @@
 #define SHORT_XFER_OK 0x0004      /* USB_SHORT_XFER_OK, ucr_flags */
 #define REQUEST_TIMEOUT_MS 5000   /* the kernel's limit for USB_DO_REQUEST */
 #define REATTACH_MS 3000
+#define QUIET_MS 1500        /* no driver arrived for this long: the on-demand loads are done */
+#define SETTLE_LIMIT_MS 8000
 #define UNCONFIG_INDEX 0xff
 #define CHUNK 65536u
 
@@ -73,6 +75,44 @@ static int take(struct ugen_handle *h, unsigned iface, char *driver, size_t size
     return driver[0] ? -EBUSY : 0;
 }
 
+static void restart_toggles(struct ugen_handle *h);
+
+/*
+ * Stock FreeBSD does not keep drivers off a detached interface: usbd_set_parent_iface() ignores an interface
+ * named as its own parent, which is what USB_IFACE_DRIVER_DETACH does. A driver loaded on demand, a change of
+ * setting or a new configuration attaches one again, so it is detached again. Sony's copy of that function has
+ * no such test (10.60, 0xc39860). Returns the number of interfaces taken back, or a negated errno.
+ */
+static int retake(struct ugen_handle *h)
+{
+    int taken = 0;
+    for (unsigned i = 0; i < h->nifaces; i++) {
+        char driver[24];
+        if (!h->claimed[i] || ugen_iface_driver(h->fd, i, driver, sizeof(driver), NULL, 0) || !driver[0]) continue;
+        logmsg("%s attached to claimed interface %u; detaching it again", driver, i);
+        int rc = take(h, i, driver, sizeof(driver));
+        if (rc) return rc;
+        taken++;
+    }
+    if (taken) restart_toggles(h);
+    return taken;
+}
+
+/* Detaching makes devd load drivers, which then attach: wait until they have stopped arriving. */
+static int settle(struct ugen_handle *h)
+{
+    if (h->flavor->attach) return 0;
+    uint64_t start = now_ms(), quiet = start;
+    while (now_ms() - quiet < QUIET_MS) {
+        int rc = retake(h);
+        if (rc < 0) return rc;
+        if (rc) quiet = now_ms();
+        if (now_ms() - start > SETTLE_LIMIT_MS) return -EBUSY;
+        nanosleep(&(struct timespec){ 0, 100000000 }, NULL);
+    }
+    return 0;
+}
+
 static void wait_reattach(struct ugen_handle *h)
 {
     for (unsigned waited = 0; waited < REATTACH_MS; waited += 100) {
@@ -87,10 +127,23 @@ static void wait_reattach(struct ugen_handle *h)
     logmsg("the host's drivers did not come back within %d ms", REATTACH_MS);
 }
 
-static void set_config_index(struct ugen_handle *h, uint8_t index)
+/* USB_SET_CONFIG only asks: the bus's explore thread changes the configuration and probes drivers later. */
+static int set_config_index(struct ugen_handle *h, uint8_t index)
 {
     int i = index;
-    if (ioctl(h->fd, USB_SET_CONFIG, &i)) logmsg("selecting configuration index %u: %s", index, strerror(errno));
+    if (ioctl(h->fd, USB_SET_CONFIG, &i)) {
+        int rc = -errno;
+        logmsg("selecting configuration index %u: %s", index, strerror(errno));
+        return rc;
+    }
+    for (unsigned waited = 0; waited < REATTACH_MS; waited += 20) {
+        int now = -1;
+        if (ioctl(h->fd, USB_GET_CONFIG, &now)) return -errno;
+        if ((uint8_t)now == index) return 0;
+        nanosleep(&(struct timespec){ 0, 20000000 }, NULL);
+    }
+    logmsg("configuration index %u did not take effect", index);
+    return -ETIMEDOUT;
 }
 
 static void give_back(struct ugen_handle *h)
@@ -212,6 +265,7 @@ static int ugen_claim(struct backend *be, const struct usb_dev_info *info, void 
             snprintf(err, errsz, "resetting interface %u: %s", i, strerror(errno));
         }
     }
+    if (!rc && (rc = settle(h))) snprintf(err, errsz, "a host driver keeps attaching: %s", strerror(-rc));
     if (!rc && (rc = fs_init(h))) snprintf(err, errsz, "USB_FS_INIT: %s", strerror(-rc));
     if (rc) {
         if (h->fd >= 0) give_back(h);
@@ -237,6 +291,8 @@ static int ugen_present(void *handle)
     struct ugen_handle *h = handle;
     uint32_t plugtime;
     if (ioctl(h->fd, USB_GET_PLUGTIME, &plugtime) || plugtime != h->plugtime) return -ENODEV;
+    if (!h->flavor->attach) return retake(h) < 0 ? -EBUSY : 0;
+    /* Under Sony's claim table no driver can attach; one that has means the claim is gone. */
     for (unsigned i = 0; i < h->nifaces; i++) {
         char driver[24];
         if (h->claimed[i] && !ugen_iface_driver(h->fd, i, driver, sizeof(driver), NULL, 0) && driver[0]) {
@@ -275,6 +331,13 @@ static void clear_halt_now(struct ugen_handle *h, uint8_t ep)
     uint32_t actual;
     int rc = ugen_control(h, setup, NULL, &actual);
     if (rc) logmsg("restarting the data toggle of endpoint %02x: error %d", ep, -rc);
+}
+
+/* A host driver may have used the endpoints in between. */
+static void restart_toggles(struct ugen_handle *h)
+{
+    for (unsigned i = 0; i < 32; i++)
+        if (h->ep_used & (1u << i)) clear_halt_now(h, (uint8_t)((i & 15) | (i & 16 ? 0x80 : 0)));
 }
 
 /*
@@ -501,7 +564,8 @@ static int ugen_set_config(void *handle, uint8_t value)
             if (h->claimed[i]) h->flavor->attach(h->fd, (int)i);
     memset(h->claimed, 0, sizeof(h->claimed));
     h->ep_used = 0;
-    if (ioctl(h->fd, USB_SET_CONFIG, &index)) return errno == ENXIO ? -LX_ENODEV : -EBUSY;
+    int set = set_config_index(h, (uint8_t)index);
+    if (set) return set == -ENXIO ? -LX_ENODEV : -EBUSY;
     h->config_index = (uint8_t)index;
     struct usb_dev_info *info = calloc(1, sizeof(*info));
     if (!info) return -EBUSY;
@@ -513,6 +577,7 @@ static int ugen_set_config(void *handle, uint8_t value)
         char driver[24];
         rc = take(h, i, driver, sizeof(driver));
     }
+    if (!rc) rc = settle(h);
     if (!rc) rc = fs_init(h);
     return rc ? -EBUSY : 0;
 }

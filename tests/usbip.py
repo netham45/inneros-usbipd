@@ -105,6 +105,16 @@ class Import:
         r["iso"] = [struct.unpack(">IIIi", recv_exact(self.sock, 16)) for _ in range(packets)]
         return r
 
+    def arrived(self, seqnum, timeout=0.2):
+        """Whether the reply to seqnum is already there or comes within timeout."""
+        try:
+            while seqnum not in self.replies:
+                r = self.recv(timeout)
+                self.replies[r["seqnum"]] = r
+        except TimeoutError:
+            return False
+        return True
+
     def wait(self, seqnum, timeout=10):
         if seqnum in self.replies:
             return self.replies.pop(seqnum)
