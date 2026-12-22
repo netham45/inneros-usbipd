@@ -56,6 +56,8 @@ struct backend_ops {
     int (*fd)(void *handle);           /* readable when a transfer completed; -1 if there is none */
     int (*next_timeout)(void *handle); /* ms until reap should be called again without the fd; -1 never */
 
+    /* A bulk endpoint's slot is opened once: its transfers may be longer than bufsize, and the backend moves
+     * them in as many pieces as it needs. */
     int (*ep_open)(void *handle, unsigned slot, uint8_t ep, uint32_t bufsize, uint32_t frames);
     void (*ep_close)(void *handle, unsigned slot);
     int (*submit)(void *handle, unsigned slot, struct ub_xfer *x);

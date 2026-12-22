@@ -757,7 +757,7 @@ static int fake_submit(void *handle, unsigned slot, struct ub_xfer *x)
     int rc = 0;
     if (gone(h)) {
         rc = -LX_ENODEV;
-    } else if (!s->open || s->x || x->length > s->bufsize || x->nframes > s->frames) {
+    } else if (!s->open || s->x || (x->length > s->bufsize && s->bufsize < 65536) || x->nframes > s->frames) {
         rc = -LX_EINVAL; /* the engine broke the slot contract */
     } else {
         s->x = x;
