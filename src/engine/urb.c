@@ -10,6 +10,7 @@
 #define EPQ_COUNT 32            /* 16 endpoint numbers, two directions */
 #define SLOT_BYTES_MAX (8u << 20) /* host transfer buffers held by open slots */
 #define BUF_MIN_SHIFT 12
+#define BULK_SLOT_BYTES 65536u
 #define BUF_CLASSES 9           /* 4 KiB .. 1 MiB */
 #define SLOT_WAIT (-100000)     /* no slot now; not an errno */
 
@@ -363,7 +364,8 @@ static uint32_t pow2_at_least(uint32_t v, uint32_t min)
 /* An idle slot able to carry u on its endpoint, SLOT_WAIT, or a negated Linux errno. */
 static int find_slot(struct engine *e, unsigned epi, const struct usb_ep_desc *d, const struct urb *u)
 {
-    uint32_t bytes = pow2_at_least(u->len, 1u << BUF_MIN_SHIFT);
+    /* A bulk slot starts large, so that it rarely has to be opened again to grow (backends pay for that). */
+    uint32_t bytes = pow2_at_least(u->len, (d->attr & 3) == 2 ? BULK_SLOT_BYTES : 1u << BUF_MIN_SHIFT);
     uint32_t frames = u->npackets ? pow2_at_least(u->npackets, 8) : 1;
     struct epq *q = &e->ep[epi];
     int small = -1;

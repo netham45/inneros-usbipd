@@ -21,12 +21,15 @@
 #define REQUEST_TIMEOUT_MS 5000   /* the kernel's limit for USB_DO_REQUEST */
 #define REATTACH_MS 3000
 #define UNCONFIG_INDEX 0xff
+#define CHUNK 65536u
 
 struct ugen_slot {
     void **ptr;
     uint32_t *len;
     uint32_t cap;
-    bool iso;
+    uint32_t chunk; /* bytes per kernel transfer of a one-frame transfer; 0 for isochronous */
+    uint32_t done;  /* of x, by earlier pieces */
+    uint8_t ep;     /* 0 when closed */
     struct ub_xfer *x;
 };
 
@@ -38,6 +41,7 @@ struct ugen_handle {
     unsigned nifaces;
     bool claimed[USB_MAX_IFACES];
     bool had_driver;
+    uint32_t ep_used; /* endpoints a transfer was opened on since the claim or configuration, by ep_bit() */
     struct usb_fs_endpoint fs[UB_MAX_SLOTS];
     struct ugen_slot slot[UB_MAX_SLOTS];
 };
@@ -261,6 +265,33 @@ static int ugen_next_timeout(void *handle)
 
 /* ---- transfers ------------------------------------------------------------------------------------------- */
 
+static int ugen_control(void *handle, const uint8_t setup[8], uint8_t *data, uint32_t *actual);
+
+static unsigned ep_bit(uint8_t ep) { return (ep & 15u) | (ep & 0x80 ? 16 : 0); }
+
+static void clear_halt_now(struct ugen_handle *h, uint8_t ep)
+{
+    const uint8_t setup[8] = { 0x02, 1, 0, 0, ep, 0, 0, 0 };
+    uint32_t actual;
+    int rc = ugen_control(h, setup, NULL, &actual);
+    if (rc) logmsg("restarting the data toggle of endpoint %02x: error %d", ep, -rc);
+}
+
+/*
+ * Opening a transfer on an endpoint that has no other one restarts the host's data toggle (xhci: sequence number)
+ * but not the device's, and the next transfer is lost (seen on FreeBSD's xhci). Clearing the halt restarts both.
+ * The first use of an endpoint since the claim or a new configuration needs nothing.
+ */
+static void resynchronise(struct ugen_handle *h, uint8_t ep)
+{
+    bool used = h->ep_used & (1u << ep_bit(ep));
+    h->ep_used |= 1u << ep_bit(ep);
+    if (!used) return;
+    for (unsigned i = 0; i < UB_MAX_SLOTS; i++)
+        if (h->slot[i].ep == ep) return;
+    clear_halt_now(h, ep);
+}
+
 static int ugen_ep_open(void *handle, unsigned slot, uint8_t ep, uint32_t bufsize, uint32_t frames)
 {
     struct ugen_handle *h = handle;
@@ -272,9 +303,11 @@ static int ugen_ep_open(void *handle, unsigned slot, uint8_t ep, uint32_t bufsiz
         free_slot(s);
         return -LX_ENOMEM;
     }
+    /* A kernel transfer over 64 KiB fails on xhci (seen on FreeBSD 11.4 and 14.4), so longer ones go in pieces. */
+    uint32_t wanted = frames == 1 && bufsize > CHUNK ? CHUNK : bufsize;
     struct usb_fs_open open_;
     memset(&open_, 0, sizeof(open_));
-    open_.max_bufsize = bufsize;
+    open_.max_bufsize = wanted;
     open_.max_frames = frames;
     open_.ep_index = (uint8_t)slot;
     open_.ep_no = ep;
@@ -285,14 +318,17 @@ static int ugen_ep_open(void *handle, unsigned slot, uint8_t ep, uint32_t bufsiz
         return rc;
     }
     s->cap = frames;
-    if (open_.max_bufsize < bufsize || open_.max_frames < frames) {
+    if (open_.max_bufsize < wanted || open_.max_frames < frames) {
         logmsg("USB_FS_OPEN ep %02x gave %u bytes and %u frames of %u and %u", ep, open_.max_bufsize,
-               open_.max_frames, bufsize, frames);
+               open_.max_frames, wanted, frames);
         struct usb_fs_close close_ = { (uint8_t)slot };
         ioctl(h->fd, USB_FS_CLOSE, &close_);
         free_slot(s);
         return -LX_ENOMEM;
     }
+    if (frames == 1) s->chunk = wanted;
+    resynchronise(h, ep);
+    s->ep = ep;
     return 0;
 }
 
@@ -304,14 +340,22 @@ static void ugen_ep_close(void *handle, unsigned slot)
     free_slot(&h->slot[slot]);
 }
 
-static int ugen_submit(void *handle, unsigned slot, struct ub_xfer *x)
+/* Hand the kernel x, or the next piece of it. */
+static int start_piece(struct ugen_handle *h, unsigned slot)
 {
-    struct ugen_handle *h = handle;
     struct ugen_slot *s = &h->slot[slot];
-    if (x->nframes > s->cap) return -LX_EINVAL;
-    for (uint32_t i = 0; i < x->nframes; i++) {
-        s->ptr[i] = x->buf ? x->buf + x->frame_off[i] : NULL;
-        s->len[i] = x->frame_len[i];
+    const struct ub_xfer *x = s->x;
+    bool last = true;
+    if (s->chunk) {
+        uint32_t left = x->frame_len[0] - s->done;
+        last = left <= s->chunk;
+        s->ptr[0] = x->buf ? x->buf + x->frame_off[0] + s->done : NULL;
+        s->len[0] = last ? left : s->chunk;
+    } else {
+        for (uint32_t i = 0; i < x->nframes; i++) {
+            s->ptr[i] = x->buf ? x->buf + x->frame_off[i] : NULL;
+            s->len[i] = x->frame_len[i];
+        }
     }
     struct usb_fs_endpoint *fs = &h->fs[slot];
     memset(fs, 0, sizeof(*fs));
@@ -320,15 +364,22 @@ static int ugen_submit(void *handle, unsigned slot, struct ub_xfer *x)
     fs->nFrames = x->nframes;
     fs->timeout = USB_FS_TIMEOUT_NONE; /* the importer unlinks what it stops waiting for */
     if (x->flags & UB_SHORT_OK) fs->flags |= USB_FS_FLAG_SINGLE_SHORT_OK | USB_FS_FLAG_MULTI_SHORT_OK;
-    if (x->flags & UB_ZLP) fs->flags |= USB_FS_FLAG_FORCE_SHORT;
+    if ((x->flags & UB_ZLP) && last) fs->flags |= USB_FS_FLAG_FORCE_SHORT;
     if (x->nframes > 1) fs->flags |= USB_FS_FLAG_MULTI_SHORT_OK; /* isochronous packets vary */
-    s->x = x;
     struct usb_fs_start start = { (uint8_t)slot };
-    if (ioctl(h->fd, USB_FS_START, &start)) {
-        s->x = NULL;
-        return lx_errno(errno);
-    }
-    return 0;
+    return ioctl(h->fd, USB_FS_START, &start) ? lx_errno(errno) : 0;
+}
+
+static int ugen_submit(void *handle, unsigned slot, struct ub_xfer *x)
+{
+    struct ugen_handle *h = handle;
+    struct ugen_slot *s = &h->slot[slot];
+    if (x->nframes > s->cap) return -LX_EINVAL;
+    s->x = x;
+    s->done = 0;
+    int rc = start_piece(h, slot);
+    if (rc) s->x = NULL;
+    return rc;
 }
 
 static void ugen_cancel(void *handle, unsigned slot)
@@ -362,15 +413,28 @@ static int ugen_reap(void *handle, unsigned *slot)
         struct ugen_slot *s = &h->slot[done.ep_index];
         struct ub_xfer *x = s->x;
         if (!x) continue; /* left over from a closed slot */
-        s->x = NULL;
         const struct usb_fs_endpoint *fs = &h->fs[done.ep_index];
         x->status = usb_error(fs->status);
-        x->actual = 0;
-        for (uint32_t i = 0; i < x->nframes; i++) {
-            uint32_t got = !x->status && i < fs->aFrames ? s->len[i] : 0;
-            x->frame_len[i] = got;
-            x->actual += got;
+        if (s->chunk) {
+            uint32_t asked = x->frame_len[0] - s->done;
+            if (asked > s->chunk) asked = s->chunk;
+            uint32_t got = !x->status && fs->aFrames ? s->len[0] : 0;
+            s->done += got;
+            /* A full piece with more to move: go on. Anything else ends the transfer. */
+            if (!x->status && got == asked && s->done < x->frame_len[0]) {
+                x->status = start_piece(h, done.ep_index);
+                if (!x->status) continue;
+            }
+            x->frame_len[0] = x->actual = s->done;
+        } else {
+            x->actual = 0;
+            for (uint32_t i = 0; i < x->nframes; i++) {
+                uint32_t got = !x->status && i < fs->aFrames ? s->len[i] : 0;
+                x->frame_len[i] = got;
+                x->actual += got;
+            }
         }
+        s->x = NULL;
         *slot = done.ep_index;
         return 1;
     }
@@ -436,6 +500,7 @@ static int ugen_set_config(void *handle, uint8_t value)
         for (unsigned i = 0; i < USB_MAX_IFACES; i++)
             if (h->claimed[i]) h->flavor->attach(h->fd, (int)i);
     memset(h->claimed, 0, sizeof(h->claimed));
+    h->ep_used = 0;
     if (ioctl(h->fd, USB_SET_CONFIG, &index)) return errno == ENXIO ? -LX_ENODEV : -EBUSY;
     h->config_index = (uint8_t)index;
     struct usb_dev_info *info = calloc(1, sizeof(*info));

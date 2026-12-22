@@ -316,6 +316,43 @@ def storage(vm):
     step("storage: device_del during a read answers %s, closes the import and frees the claim" % statuses)
 
 
+def storage_xhci(vm):
+    """The disk behind xhci, as the console's ports are: growing transfers, ones over 64 KiB and short ones."""
+    vm.qmp.plug("usb-storage", "msd", bus="xhci.0", drive="stick")
+    slot = vm.until(lambda: next((d["slot"] for d in vm.devices().values() if "HARDDRIVE" in d["product"]), None), 20)
+    vm.until(lambda: vm.guest("ls /dev/da0 2>/dev/null || true").strip(), 20)
+    vm.ctl.rules(rule({"slot": slot}))
+    dev = vm.attach(slot)
+    value, ifaces = configuration(dev)
+    dev.set_configuration(value)
+    dev.control(0x21, 0xff)  # Bulk-Only reset
+    bot = Bot(dev, ifaces)
+    bot.command(b"\0" * 6)
+    bot.command(b"\x03\0\0\0\x12\0", 18)
+    with open(vm.stick, "rb") as f:
+        image = f.read()
+    # Small before large, so that the transfer on the endpoint has to grow.
+    for count in (1, 8, 16, 32, 64, 128, 240, 2048, 9, 1):
+        assert bot.read(40, count) == image[40 * 512:(40 + count) * 512], count
+    # A buffer much larger than what the device has to send.
+    status, short = bot.command(b"\x12\0\0\0\x24\0", 36)
+    assert status == 0 and len(short) == 36
+    cbw = struct.pack("<4sIIBBB16s", b"USBC", 500, 4096, 0x80, 0, 10, struct.pack(">BBIBHB", 0x28, 0, 40, 0, 8, 0))
+    dev.wait(dev.submit(bot.ep_out, OUT, data=cbw))
+    r = dev.wait(dev.submit(bot.ep_in, IN, length=200000))
+    assert (r["status"], r["data"]) == (0, image[40 * 512:48 * 512]), (r["status"], r["actual"])
+    assert dev.wait(dev.submit(bot.ep_in, IN, length=13))["data"][:4] == b"USBS"
+    for count in (1, 8, 17, 64, 129, 2048):
+        data = os.urandom(count * 512)
+        status, _ = bot.command(struct.pack(">BBIBHB", 0x2a, 0, 3000, 0, count, 0), direction=OUT, data=data)
+        assert status == 0 and bot.read(3000, count) == data, count
+    step("storage on xhci: reads and writes of 512 bytes to 1 MiB and short reads match byte for byte")
+    dev.close()
+    vm.ctl.rules()
+    vm.qmp.unplug("msd")
+    vm.until(lambda: not vm.guest("ls /dev/da0 2>/dev/null || true").strip(), 20)
+
+
 def audio(vm):
     vm.qmp.plug("usb-audio", "audio", audiodev="snd")
     slot = vm.until(lambda: next((d["slot"] for d in vm.devices().values() if "Audio" in d["product"]), None))
@@ -476,6 +513,7 @@ def main():
     step("mouse: device_del with a transfer pending answers -ENODEV and closes in %.1f s" % (time.monotonic() - start))
 
     storage(vm)
+    storage_xhci(vm)
     audio(vm)
     network(vm)
 
