@@ -26,7 +26,8 @@ LISTING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "
 
 
 def console_devices():
-    """The devices usbipd-list read on the console (firmware 10.60), as fake devices."""
+    """The devices usbipd-list read on a console (firmware 10.60), as fake devices; the two that are not part of
+    the console have invented identities."""
     with open(LISTING) as f:
         listing = json.load(f)
     return [{"slot": d["slot"], "vid": d["vid"], "pid": d["pid"], "serial": d["serial"], "vendor": d["vendor"],
