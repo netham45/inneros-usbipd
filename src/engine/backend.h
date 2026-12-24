@@ -58,6 +58,8 @@ struct backend_ops {
 
     /* A bulk endpoint's slot is opened once: its transfers may be longer than bufsize, and the backend moves
      * them in as many pieces as it needs. */
+    /* 0, a negated Linux errno, or 1: the slot is open but the endpoint's halt must be cleared (clear_halt)
+     * before its first transfer. */
     int (*ep_open)(void *handle, unsigned slot, uint8_t ep, uint32_t bufsize, uint32_t frames);
     void (*ep_close)(void *handle, unsigned slot);
     int (*submit)(void *handle, unsigned slot, struct ub_xfer *x);

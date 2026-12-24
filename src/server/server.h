@@ -13,7 +13,7 @@
 #include <poll.h>
 
 #define MAX_DEVICES 64
-#define MAX_CONNS 16
+#define MAX_CONNS 32 /* the core's 16 imports and its list connection, with room for the manager and test clients */
 
 struct server_config {
     uint16_t usbip_port, control_port;

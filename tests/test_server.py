@@ -12,7 +12,8 @@ import time
 import unittest
 
 from usbip import (ECONNRESET, EINVAL, EMSGSIZE, ENODEV, ENOENT, ENOMEM, EPIPE, EREMOTEIO, IN, OUT, RET_SUBMIT,
-                   RET_UNLINK, SHORT_NOT_OK, ZERO_PACKET, Controller, Import, devlist, rule)
+                   RET_UNLINK, SHORT_NOT_OK, ZERO_PACKET, Controller, Import, devlist, parse_device, recv_exact,
+                   rule)
 
 BINARY = None
 
@@ -217,6 +218,32 @@ class ControlProtocol(Case):
         self.ctl.status()
 
 
+class Connections(Case):
+    export_all = True
+
+    def test_one_connection_lists_again_and_again(self):
+        self.until(lambda: self.exported())
+        first = self.exported()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+            for _ in range(3):
+                s.sendall(struct.pack(">HHI", 0x0111, 0x8005, 0))
+                self.assertEqual(struct.unpack(">HHI", recv_exact(s, 8)), (0x0111, 0x0005, 0))
+                busids = []
+                for _ in range(struct.unpack(">I", recv_exact(s, 4))[0]):
+                    dev = parse_device(recv_exact(s, 312))
+                    recv_exact(s, 4 * dev["nifaces"])
+                    busids.append(dev["busid"])
+                self.assertEqual(sorted(busids), first)
+
+    def test_a_list_is_answered_with_every_import_open(self):
+        self.until(lambda: self.exported())
+        held = []
+        self.addCleanup(lambda: [s.close() for s in held])
+        for _ in range(23):  # the core's 16 imports and then some
+            held.append(socket.create_connection(("127.0.0.1", self.port), timeout=5))
+        self.assertTrue(self.exported())
+
+
 class Keyboard(Case):
     def test_descriptors_reports_and_unlink(self):
         dev = self.attach("1-1")
@@ -357,6 +384,28 @@ class Transfers(Case):
         self.assertEqual(dev.set_interface(1, 7)["status"], -EPIPE)
         self.assertEqual(dev.set_interface(1, 0)["status"], 0)
         self.assertEqual(dev.wait(dev.submit(4, IN, length=1600, iso=iso))["status"], -ENOENT)
+
+    def test_a_slow_clear_halt_holds_only_its_endpoint(self):
+        self.plug(dict(TEST, clear_halt_ms=1500))
+        dev = self.attach("2-3.1")
+        self.assertEqual(dev.wait(dev.submit(2, OUT, data=b"one"))["status"], 0)
+        self.assertEqual(dev.wait(dev.submit(1, IN, length=3))["data"], b"one")
+        # Changing the alternate setting closes every slot: the next use of endpoint 2 resynchronises it.
+        self.assertEqual(dev.set_interface(1, 1)["status"], 0)
+        began = time.monotonic()
+        first = dev.submit(2, OUT, data=b"two")
+        second = dev.submit(2, OUT, data=b"three")
+        for _ in range(3):
+            self.assertEqual(self.ctl.status()["mode"], "serve")
+            self.assertEqual(self.exported(), ["2-3.1"])
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertEqual(dev.wait(first)["status"], 0)
+        self.assertEqual(dev.wait(second)["status"], 0)
+        self.assertGreaterEqual(time.monotonic() - began, 1.4)
+        got = b""
+        while len(got) < 8:
+            got += dev.wait(dev.submit(1, IN, length=64))["data"]
+        self.assertEqual(got, b"twothree")
 
     def test_configuration_change_keeps_the_claim(self):
         dev = self.attach("2-3.1")

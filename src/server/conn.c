@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* USB/IP connections: DEVLIST, IMPORT, then the URB stream of one imported device. */
+/* USB/IP connections: any number of DEVLIST requests, then IMPORT and the URB stream of one imported device. */
 #include "server.h"
 #include "usbip.h"
 #include "util.h"
@@ -239,8 +239,10 @@ static void dispatch(struct server *s, struct conn *c)
         if (version != USBIP_VERSION) {
             c->broken = true;
         } else if (code == OP_REQ_DEVLIST) {
+            /* The connection stays for the next request: the core asks twice a second. Others close after one. */
             reply_devlist(s, c);
-            start_linger(c);
+            c->deadline = now_ms() + OP_TIMEOUT_MS;
+            expect(c, C_OP, c->hdr, USBIP_OP_LEN);
         } else if (code == OP_REQ_IMPORT) {
             expect(c, C_BUSID, c->hdr, USBIP_BUSID_LEN);
         } else {

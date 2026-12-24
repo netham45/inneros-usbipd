@@ -361,6 +361,8 @@ static uint32_t pow2_at_least(uint32_t v, uint32_t min)
     return r;
 }
 
+static void dispatch_job(struct engine *e);
+
 /* An idle slot able to carry u on its endpoint, SLOT_WAIT, or a negated Linux errno. */
 static int find_slot(struct engine *e, unsigned epi, const struct usb_ep_desc *d, const struct urb *u)
 {
@@ -397,12 +399,20 @@ static int find_slot(struct engine *e, unsigned epi, const struct usb_ep_desc *d
     }
     if (free_s < 0 || (e->slot_bytes + bytes > SLOT_BYTES_MAX && (q->nslots || e->nactive))) return SLOT_WAIT;
     int rc = e->be->ops->ep_open(e->h, (unsigned)free_s, u->ep, bytes, frames);
-    if (rc) return q->nslots ? SLOT_WAIT : rc;
+    if (rc < 0) return q->nslots ? SLOT_WAIT : rc;
     struct slot *sl = &e->slot[free_s];
     *sl = (struct slot){ true, false, (uint8_t)epi, bytes, frames, NULL };
     q->nslots++;
     e->slot_bytes += bytes;
-    return free_s;
+    if (!rc) return free_s;
+    /* The clear-halt is a control request, which a device that does not answer holds for seconds: it runs on a
+     * worker like any other, and the endpoint's transfers wait for it. */
+    e->job.kind = JOB_CLEAR_HALT;
+    e->job.ep = u->ep;
+    e->job.slot = -1;
+    q->halting = true;
+    dispatch_job(e);
+    return SLOT_WAIT;
 }
 
 /* ---- transfers ------------------------------------------------------------------------------------------ */
@@ -502,7 +512,7 @@ static void quiesce(struct engine *e)
 /* Start the control transfer at the head of the queue; false when it finished without a job. */
 static void start_control(struct engine *e)
 {
-    while (!e->ctrl_active && e->ctrl_head && !e->dead) {
+    while (!e->ctrl_active && !e->job.running && e->ctrl_head && !e->dead) {
         struct urb *u = q_pop(&e->ctrl_head, &e->ctrl_tail);
         const uint8_t *st = u->setup;
         uint16_t value = (uint16_t)(st[2] | (st[3] << 8)), index = (uint16_t)(st[4] | (st[5] << 8));

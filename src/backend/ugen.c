@@ -345,14 +345,14 @@ static void restart_toggles(struct ugen_handle *h)
  * but not the device's, and the next transfer is lost (seen on FreeBSD's xhci). Clearing the halt restarts both.
  * The first use of an endpoint since the claim or a new configuration needs nothing.
  */
-static void resynchronise(struct ugen_handle *h, uint8_t ep)
+static bool needs_resync(struct ugen_handle *h, uint8_t ep)
 {
     bool used = h->ep_used & (1u << ep_bit(ep));
     h->ep_used |= 1u << ep_bit(ep);
-    if (!used) return;
+    if (!used) return false;
     for (unsigned i = 0; i < UB_MAX_SLOTS; i++)
-        if (h->slot[i].ep == ep) return;
-    clear_halt_now(h, ep);
+        if (h->slot[i].ep == ep) return false;
+    return true;
 }
 
 static int ugen_ep_open(void *handle, unsigned slot, uint8_t ep, uint32_t bufsize, uint32_t frames)
@@ -390,9 +390,9 @@ static int ugen_ep_open(void *handle, unsigned slot, uint8_t ep, uint32_t bufsiz
         return -LX_ENOMEM;
     }
     if (frames == 1) s->chunk = wanted;
-    resynchronise(h, ep);
+    int rc = needs_resync(h, ep);
     s->ep = ep;
-    return 0;
+    return rc;
 }
 
 static void ugen_ep_close(void *handle, unsigned slot)

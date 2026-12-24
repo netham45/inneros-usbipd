@@ -40,7 +40,6 @@ def devlist(port, host="127.0.0.1", timeout=10):
             dev = parse_device(recv_exact(s, 312))
             dev["interfaces"] = [tuple(recv_exact(s, 4)[:3]) for _ in range(dev["nifaces"])]
             devices.append(dev)
-        assert s.recv(1) == b""
         return devices
 
 

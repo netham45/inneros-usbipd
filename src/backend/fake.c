@@ -31,6 +31,7 @@ struct fdev {
     uint8_t cfg[256];
     uint16_t cfg_len;
     uint8_t *disk;
+    uint32_t clear_halt_ms; /* nonzero: reopening an endpoint needs a clear-halt, which takes this long */
 };
 
 struct fslot {
@@ -50,6 +51,7 @@ struct fhandle {
     uint8_t config;
     uint8_t alt[USB_MAX_IFACES];
     uint8_t halted[32];
+    uint32_t ep_used; /* endpoints opened since the claim or configuration, by halt_index() */
     bool key_down;
     /* mass storage */
     enum bot_state st;
@@ -197,7 +199,7 @@ static const struct spec builtin[] = {
       K_GENERIC, 0, 0, 0, 0, 0, 1, { { 0, 0xe0, 1, 1, "" } } },
 };
 
-static void apply_spec(struct fake *f, const struct spec *s, bool seen[FAKE_MAX])
+static struct fdev *apply_spec(struct fake *f, const struct spec *s, bool seen[FAKE_MAX])
 {
     struct fdev *d = NULL;
     unsigned index = 2; /* 1 is the root hub */
@@ -211,7 +213,7 @@ static void apply_spec(struct fake *f, const struct spec *s, bool seen[FAKE_MAX]
         }
         for (unsigned i = 0; i < FAKE_MAX && !d; i++)
             if (!f->dev[i].used) d = &f->dev[i];
-        if (!d) return;
+        if (!d) return NULL;
         d->used = true;
         snprintf(d->info.slot, sizeof(d->info.slot), "%s", s->slot);
         d->info.bus = bus;
@@ -252,6 +254,7 @@ static void apply_spec(struct fake *f, const struct spec *s, bool seen[FAKE_MAX]
         info->iface[i].driver[0] = 0;
         if (i < s->nifaces) snprintf(info->iface[i].driver, sizeof(info->iface[i].driver), "%s", s->iface[i].driver);
     }
+    return d;
 }
 
 static uint32_t json_num(const struct json *o, const char *key, uint32_t def)
@@ -345,10 +348,12 @@ static void reload(struct fake *f)
         const struct json *devs = json_get(root, "devices");
         for (const struct json *j = devs && devs->type == JSON_ARR ? devs->child : NULL; j; j = j->next) {
             struct spec s;
-            if (parse_spec(j, &s))
-                apply_spec(f, &s, seen);
-            else
+            if (!parse_spec(j, &s)) {
                 logmsg("fake: a device needs slot, vid and pid");
+                continue;
+            }
+            struct fdev *d = apply_spec(f, &s, seen);
+            if (d) d->clear_halt_ms = json_num(j, "clear_halt_ms", 0);
         }
     } else {
         for (unsigned i = 0; i < ARRAY_SIZE(builtin); i++)
@@ -736,9 +741,14 @@ static int fake_ep_open(void *handle, unsigned slot, uint8_t ep, uint32_t bufsiz
 {
     struct fhandle *h = handle;
     pthread_mutex_lock(&h->f->lock);
+    /* As ugen does: an endpoint that was used and has no other slot open must be resynchronised. */
+    bool resync = h->d->clear_halt_ms && (h->ep_used & (1u << halt_index(ep)));
+    for (unsigned i = 0; i < UB_MAX_SLOTS; i++)
+        if (h->s[i].open && h->s[i].ep == ep) resync = false;
+    h->ep_used |= 1u << halt_index(ep);
     h->s[slot] = (struct fslot){ true, false, ep, bufsize, frames, NULL, 0, 0 };
     pthread_mutex_unlock(&h->f->lock);
-    return 0;
+    return resync;
 }
 
 static void fake_ep_close(void *handle, unsigned slot)
@@ -949,6 +959,7 @@ static int fake_clear_halt(void *handle, int slot, uint8_t ep)
 {
     struct fhandle *h = handle;
     (void)slot;
+    if (h->d->clear_halt_ms) usleep(h->d->clear_halt_ms * 1000);
     pthread_mutex_lock(&h->f->lock);
     h->halted[halt_index(ep)] = 0;
     int rc = gone(h) ? -LX_ENODEV : 0;
