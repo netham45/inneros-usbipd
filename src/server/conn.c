@@ -29,6 +29,7 @@ struct conn {
     int fd;
     enum cstate st;
     bool broken, shut;
+    uint32_t term;      /* which core: its start in seconds of uptime, 0 for one that does not say */
     struct device *dev; /* set while this connection imports it */
     uint64_t deadline;
 
@@ -160,7 +161,7 @@ static void handle_import(struct server *s, struct conn *c)
     memcpy(busid, c->hdr, USBIP_BUSID_LEN);
     busid[USBIP_BUSID_LEN] = 0;
     struct device *d = devices_by_busid(s, busid);
-    bool ok = d && d->state == EXP_EXPORTED && d->eng && !d->importer;
+    bool ok = c->term >= s->term && d && d->state == EXP_EXPORTED && d->eng && !d->importer;
     uint8_t *p;
     struct msg *m = op_msg(ok ? USBIP_OP_LEN + USBIP_DEV_LEN : USBIP_OP_LEN, &p);
     if (!m) {
@@ -231,11 +232,28 @@ static void handle_header(struct conn *c)
     }
 }
 
+/* A core that would not stop can still run beside the one started after it, and connects again whenever it loses a device. The newer one gets the
+ * devices: the older one's imports end here, and it gets no other. */
+static void new_core(struct server *s, uint32_t term)
+{
+    s->term = term;
+    for (unsigned i = 0; i < MAX_CONNS; i++) {
+        struct conn *c = s->conns[i];
+        if (!c || !c->dev || c->term >= term) continue;
+        struct device *d = c->dev;
+        logmsg("%s goes to a newer core", d->info.slot);
+        conn_detach(s, c);
+        devices_importer_gone(d);
+    }
+}
+
 static void dispatch(struct server *s, struct conn *c)
 {
     switch (c->st) {
     case C_OP: {
         uint16_t version = be16_get(c->hdr), code = be16_get(c->hdr + 2);
+        c->term = be32_get(c->hdr + 4);
+        if (version == USBIP_VERSION && c->term > s->term) new_core(s, c->term);
         if (version != USBIP_VERSION) {
             c->broken = true;
         } else if (code == OP_REQ_DEVLIST) {

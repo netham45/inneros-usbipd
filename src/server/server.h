@@ -88,6 +88,7 @@ struct server {
     struct control control;
     struct device dev[MAX_DEVICES];
     struct rule_set rules;
+    uint32_t term;  /* of the newest core that has asked: the devices are its alone */
     bool session_active;
     bool dirty;     /* devices need converging */
     bool quitting;

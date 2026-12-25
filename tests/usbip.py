@@ -30,9 +30,9 @@ def parse_device(raw):
             "protocol": proto, "config": cfg, "nconfigs": ncfg, "nifaces": nif}
 
 
-def devlist(port, host="127.0.0.1", timeout=10):
+def devlist(port, host="127.0.0.1", timeout=10, term=0):
     with socket.create_connection((host, port), timeout=timeout) as s:
-        s.sendall(struct.pack(">HHI", 0x0111, 0x8005, 0))
+        s.sendall(struct.pack(">HHI", 0x0111, 0x8005, term))
         version, code, status = struct.unpack(">HHI", recv_exact(s, 8))
         assert (version, code, status) == (0x0111, 0x0005, 0)
         devices = []
@@ -46,10 +46,10 @@ def devlist(port, host="127.0.0.1", timeout=10):
 class Import:
     """An imported device and its URB stream."""
 
-    def __init__(self, port, busid, host="127.0.0.1", timeout=10):
+    def __init__(self, port, busid, host="127.0.0.1", timeout=10, term=0):
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.sock.sendall(struct.pack(">HHI32s", 0x0111, 0x8003, 0, busid.encode()))
+        self.sock.sendall(struct.pack(">HHI32s", 0x0111, 0x8003, term, busid.encode()))
         version, code, self.status = struct.unpack(">HHI", recv_exact(self.sock, 8))
         assert (version, code) == (0x0111, 0x0003)
         if self.status:

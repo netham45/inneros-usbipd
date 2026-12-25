@@ -377,10 +377,33 @@ class Replacement(Storage):
         self.assertEqual(test.wait(test.submit(1, IN, length=64))["data"], b"new core")
         self.assertEqual(self.ctl.status()["slots"]["used"], 4)
 
-    def attach_again(self, slot):
+    def test_a_core_left_running_loses_its_devices(self):
+        slots = ["1-1", "1-2", "2-3.1"]
+        self.ctl.rules(*[rule({"slot": s}) for s in slots])
+        self.until(lambda: self.exported() == slots)
+        old = 0  # the term of a core from before terms; then each core is left behind by the next
+        held = [self.attach_again(s) for s in slots]
+        for term in (100, 250):
+            held[2].submit(3, IN, length=16)
+            self.assertEqual([d["busid"] for d in devlist(self.port, term=term)], slots)
+            for dev in held:
+                dev.sock.settimeout(5)
+                with self.assertRaises((EOFError, ConnectionError)):
+                    while True:
+                        dev.recv(5)
+            for _ in range(3):  # it connects again at once, and the devices are free
+                self.assertEqual([d["busid"] for d in devlist(self.port, term=old)], slots)
+                self.assertEqual([Import(self.port, s, term=old).status for s in slots], [1, 1, 1])
+            held = [self.attach_again(s, term) for s in slots]
+            self.assertEqual([Import(self.port, s, term=old).status for s in slots], [1, 1, 1])
+            self.assertEqual(self.scsi(held[1], b"\0" * 6)[0], 0)
+            self.assertEqual(held[0].wait(held[0].submit(1, IN, length=8))["status"], 0)
+            old = term
+
+    def attach_again(self, slot, term=0):
         """Import without touching the rules; the old connection may not have been noticed yet."""
         def imported():
-            dev = Import(self.port, slot)
+            dev = Import(self.port, slot, term=term)
             if dev.status == 0:
                 return dev
             dev.close()
