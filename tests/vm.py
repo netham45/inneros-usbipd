@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from usbip import (ECONNRESET, ENODEV, ETIMEDOUT, IN, OUT, RET_UNLINK, Controller, Import, devlist, rule)
+from usbip import (ECONNRESET, ENODEV, IN, OUT, RET_UNLINK, Controller, Import, devlist, rule)
 
 KEYBOARD = (0x0627, 0x0001)
 
@@ -157,11 +157,6 @@ def step(text):
 def keyboard(vm, slot):
     dev = vm.attach(slot)
     d = dev.control(0x80, 6, 0x0100, 0, 18)
-    if d["status"] == -ETIMEDOUT:
-        # Seen on stock FreeBSD now and then: the first request on endpoint 0 after ukbd is detached is lost.
-        # usbcore retries descriptor reads, so an importer recovers the same way.
-        print("note: the first control request after the claim timed out; retrying", flush=True)
-        d = dev.control(0x80, 6, 0x0100, 0, 18)
     assert (d["status"], struct.unpack("<HH", d["data"][8:12])) == (0, KEYBOARD), d
     value, ifaces = configuration(dev)
     assert dev.set_configuration(value)["status"] == 0

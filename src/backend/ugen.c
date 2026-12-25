@@ -58,16 +58,34 @@ static int lx_errno(int err) { return err == ENXIO || err == ENODEV ? -LX_ENODEV
 
 /* ---- claim ----------------------------------------------------------------------------------------------- */
 
-static int detach(int fd, unsigned iface)
+static int ugen_control(void *handle, const uint8_t setup[8], uint8_t *data, uint32_t *actual);
+
+/*
+ * After a control transfer an xhci controller stays at the link that ends it, in memory of the driver that made it.
+ * Detaching the driver frees that memory, and the next control request starts from whatever is there by then: it is
+ * never carried out and fails after REQUEST_TIMEOUT_MS. A request of our own first moves the controller to memory
+ * that the kernel keeps for as long as the device. Whether the device likes the request does not matter.
+ */
+static void leave_driver_memory(struct ugen_handle *h)
 {
+    static const uint8_t get_device_descriptor[8] = { 0x80, 6, 0, 1, 0, 0, 18, 0 };
+    uint8_t descriptor[18];
+    uint32_t actual;
+    ugen_control(h, get_device_descriptor, descriptor, &actual);
+}
+
+static int detach(struct ugen_handle *h, unsigned iface)
+{
+    char driver[24];
     int i = (int)iface;
-    return ioctl(fd, USB_IFACE_DRIVER_DETACH, &i) ? -errno : 0;
+    if (!ugen_iface_driver(h->fd, iface, driver, sizeof(driver), NULL, 0) && driver[0]) leave_driver_memory(h);
+    return ioctl(h->fd, USB_IFACE_DRIVER_DETACH, &i) ? -errno : 0;
 }
 
 /* The claim is verified because Sony's kernel reports success when its eight slots are all taken. */
 static int take(struct ugen_handle *h, unsigned iface, char *driver, size_t size)
 {
-    int rc = detach(h->fd, iface);
+    int rc = detach(h, iface);
     if (rc) return rc;
     h->claimed[iface] = true;
     rc = ugen_iface_driver(h->fd, iface, driver, size, NULL, 0);
@@ -320,8 +338,6 @@ static int ugen_next_timeout(void *handle)
 }
 
 /* ---- transfers ------------------------------------------------------------------------------------------- */
-
-static int ugen_control(void *handle, const uint8_t setup[8], uint8_t *data, uint32_t *actual);
 
 static unsigned ep_bit(uint8_t ep) { return (ep & 15u) | (ep & 0x80 ? 16 : 0); }
 
