@@ -345,6 +345,50 @@ class Storage(Case):
         self.assertEqual(read(5000, 128), data)
 
 
+class Replacement(Storage):
+    """One core is replaced by the next: every connection of the old one drops at once, in the middle of whatever
+    it was doing, and the new one finds the same devices and uses them."""
+    devices = [KEYBOARD, DISK, TEST]
+    test_read_write = None
+
+    def test_new_core_takes_over(self):
+        slots = ["1-1", "1-2", "2-3.1"]
+        self.ctl.rules(*[rule({"slot": s}) for s in slots])
+        for command in (0x2a, 0x28, 0x2a):  # the old core dies owing a WRITE(10)'s data, or before a READ(10)'s
+            self.until(lambda: self.exported() == slots)
+            kbd, disk, test = [self.attach_again(s) for s in slots]
+            self.assertEqual(self.scsi(disk, b"\0" * 6)[0], 0)
+            status, data = self.scsi(disk, struct.pack(">BBIBHB", 0x28, 0, 100, 0, 8, 0), 4096)
+            self.assertEqual((status, data[:2]), (0, bytes((100 * 31 + i) & 0xff for i in range(2))))
+            test.set_interface(1, 1)
+            test.dev_pending = test.submit(3, IN, length=16)
+            kbd.submit(1, IN, length=8)
+            direction = OUT if command == 0x2a else IN
+            cbw = struct.pack("<4sIIBBB16s", b"USBC", 900, 4096, 0x80 if direction == IN else 0, 0, 10,
+                              struct.pack(">BBIBHB", command, 0, 200, 0, 8, 0))
+            self.assertEqual(disk.wait(disk.submit(2, OUT, data=cbw))["actual"], 31)
+            for dev in (kbd, disk, test):
+                dev.close()
+        self.until(lambda: self.exported() == slots)
+        kbd, disk, test = [self.attach_again(s) for s in slots]
+        self.assertEqual(self.scsi(disk, b"\0" * 6)[0], 0)
+        self.assertEqual(kbd.wait(kbd.submit(1, IN, length=8))["status"], 0)
+        test.wait(test.submit(2, OUT, data=b"new core"))
+        self.assertEqual(test.wait(test.submit(1, IN, length=64))["data"], b"new core")
+        self.assertEqual(self.ctl.status()["slots"]["used"], 4)
+
+    def attach_again(self, slot):
+        """Import without touching the rules; the old connection may not have been noticed yet."""
+        def imported():
+            dev = Import(self.port, slot)
+            if dev.status == 0:
+                return dev
+            dev.close()
+        dev = self.until(imported)
+        self.addCleanup(dev.close)
+        return dev
+
+
 class Transfers(Case):
     devices = [TEST]
 
